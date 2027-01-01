@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+
+# Sluice local state
+.sluice/
+*.db
+*.db-wal
+*.db-shm
+crawl-output/
+out/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

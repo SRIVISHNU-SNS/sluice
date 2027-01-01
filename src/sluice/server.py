@@ -1,0 +1,658 @@
+"""HTTP REST API server built on the standard library's ThreadingHTTPServer."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sys
+import threading
+import time
+import traceback
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from .client import Sluice
+from .errors import SluiceError
+from .markdown import with_frontmatter
+from .version import __version__
+
+MAX_BODY_BYTES = 2 * 1024 * 1024
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-API-Key",
+    "Access-Control-Max-Age": "86400",
+}
+
+_LANDING_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sluice API</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+         max-width: 46rem; margin: 4rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.9rem; letter-spacing: -0.02em; margin-bottom: 0.25rem; }
+  p.lead { opacity: 0.75; margin-top: 0; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+  pre { background: rgba(127,127,127,0.12); padding: 1rem; border-radius: 10px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; margin: 1.5rem 0; }
+  td, th { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid rgba(127,127,127,0.25); }
+  .muted { opacity: 0.7; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<h1>Sluice</h1>
+<p class="lead">Local-first web knowledge engine for AI agents. This server exposes the Sluice engine over HTTP.</p>
+<table>
+  <tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr>
+  <tr><td>POST</td><td><code>/v1/scrape</code></td><td>Turn one URL into clean Markdown + metadata</td></tr>
+  <tr><td>POST</td><td><code>/v1/crawl</code></td><td>Start an async site crawl (returns a job id)</td></tr>
+  <tr><td>GET</td><td><code>/v1/crawl/{id}</code></td><td>Poll crawl status and results</td></tr>
+  <tr><td>DELETE</td><td><code>/v1/crawl/{id}</code></td><td>Cancel a running crawl</td></tr>
+  <tr><td>POST</td><td><code>/v1/map</code></td><td>Discover URLs on a site</td></tr>
+  <tr><td>POST</td><td><code>/v1/search</code></td><td>Web search, optionally scraping results</td></tr>
+  <tr><td>POST</td><td><code>/v1/extract</code></td><td>Structured extraction with a schema</td></tr>
+  <tr><td>POST</td><td><code>/v1/batch</code></td><td>Scrape many URLs at once</td></tr>
+  <tr><td>POST</td><td><code>/v1/kb/index</code></td><td>Index a URL into the local knowledge base</td></tr>
+  <tr><td>POST</td><td><code>/v1/kb/search</code></td><td>BM25 search over indexed chunks</td></tr>
+  <tr><td>GET</td><td><code>/v1/jobs</code></td><td>List recent crawl jobs</td></tr>
+  <tr><td>GET</td><td><code>/health</code></td><td>Liveness probe</td></tr>
+  <tr><td>GET</td><td><code>/v1/openapi.json</code></td><td>OpenAPI description</td></tr>
+</table>
+<pre>curl -s http://HOST:PORT/v1/scrape \\
+  -H "Content-Type: application/json" \\
+  -d '{"url": "https://example.com"}'</pre>
+<p class="muted">Sluice v__VERSION__ &middot; docs in the repository under <code>docs/</code></p>
+</body>
+</html>
+"""
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+def _pick(body: dict[str, Any], *names: str, default: Any = None) -> Any:
+    for name in names:
+        if name in body:
+            return body[name]
+    return default
+
+
+def _req_str(body: dict[str, Any], *names: str) -> str:
+    value = _pick(body, *names)
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError(400, "invalid_request", f"Missing or invalid required string field: {names[0]}")
+    return value.strip()
+
+
+def _opt_bool(body: dict[str, Any], *names: str, default: bool) -> bool:
+    value = _pick(body, *names, default=default)
+    if not isinstance(value, bool):
+        raise ApiError(400, "invalid_request", f"Field {names[0]} must be a boolean")
+    return value
+
+
+def _opt_int(body: dict[str, Any], *names: str, default: int, minimum: int = 1, maximum: int | None = None) -> int:
+    value = _pick(body, *names, default=default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ApiError(400, "invalid_request", f"Field {names[0]} must be an integer")
+    if value < minimum or (maximum is not None and value > maximum):
+        bound = f"between {minimum} and {maximum}" if maximum is not None else f"at least {minimum}"
+        raise ApiError(400, "invalid_request", f"Field {names[0]} must be {bound}")
+    return value
+
+
+def _opt_float(body: dict[str, Any], *names: str, default: float, minimum: float = 0.0) -> float:
+    value = _pick(body, *names, default=default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ApiError(400, "invalid_request", f"Field {names[0]} must be a number")
+    if float(value) < minimum:
+        raise ApiError(400, "invalid_request", f"Field {names[0]} must be at least {minimum}")
+    return float(value)
+
+
+def _opt_str_list(body: dict[str, Any], *names: str, default: list[str] | None = None) -> list[str]:
+    value = _pick(body, *names, default=default if default is not None else [])
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ApiError(400, "invalid_request", f"Field {names[0]} must be a list of strings")
+    return list(value)
+
+
+def _opt_optional_bool(body: dict[str, Any], *names: str) -> bool | None:
+    value = _pick(body, *names, default=None)
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ApiError(400, "invalid_request", f"Field {names[0]} must be a boolean")
+    return value
+
+
+class SluiceHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        app: Sluice,
+        *,
+        api_key: str | None = None,
+        verbose: bool = False,
+    ) -> None:
+        self.app = app
+        self.api_key = api_key
+        self.started_at = time.time()
+        self.verbose = verbose
+        super().__init__(address, SluiceRequestHandler)
+
+
+class SluiceRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: SluiceHTTPServer
+
+    # -- plumbing ---------------------------------------------------------
+    def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
+        if self.server.verbose:
+            sys.stderr.write("[sluice] " + (fmt % args) + "\n")
+
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        for key, value in CORS_HEADERS.items():
+            self.send_header(key, value)
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):  # pragma: no cover
+                pass
+
+    def _json(self, status: int, payload: dict[str, Any], extra: dict[str, str] | None = None) -> None:
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8", extra)
+
+    def _error(self, status: int, code: str, message: str, details: dict[str, Any] | None = None) -> None:
+        error: dict[str, Any] = {"code": code, "message": message}
+        if details:
+            error["details"] = details
+        self._json(status, {"success": False, "error": error})
+
+    def _authorized(self) -> bool:
+        expected = self.server.api_key
+        if not expected:
+            return True
+        header = self.headers.get("Authorization", "")
+        provided = ""
+        if header.lower().startswith("bearer "):
+            provided = header[7:].strip()
+        elif self.headers.get("X-API-Key"):
+            provided = self.headers.get("X-API-Key", "").strip()
+        if provided and secrets.compare_digest(provided, expected):
+            return True
+        self._error(401, "unauthorized", "Missing or invalid API key")
+        return False
+
+    def _read_json(self) -> dict[str, Any]:
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise ApiError(411, "length_required", "Content-Length header is required")
+        try:
+            length = int(raw_length)
+        except ValueError as exc:
+            raise ApiError(400, "invalid_request", "Invalid Content-Length header") from exc
+        if length < 0:
+            raise ApiError(400, "invalid_request", "Invalid Content-Length header")
+        if length > MAX_BODY_BYTES:
+            raise ApiError(413, "payload_too_large", f"Request body exceeds {MAX_BODY_BYTES} bytes")
+        raw = self.rfile.read(length) if length else b""
+        if not raw:
+            raise ApiError(400, "invalid_json", "Request body must be a JSON object")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ApiError(400, "invalid_json", f"Request body is not valid JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ApiError(400, "invalid_json", "Request body must be a JSON object")
+        return payload
+
+    # -- HTTP verbs -------------------------------------------------------
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self._send(204, b"", "text/plain; charset=utf-8")
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self.do_GET()
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._dispatch("POST")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method: str) -> None:
+        try:
+            path = urlsplit(self.path).path
+            if len(path) > 1 and path.endswith("/"):
+                path = path.rstrip("/")
+            if method == "GET":
+                self._route_get(path)
+            elif method == "POST":
+                self._route_post(path)
+            else:
+                self._route_delete(path)
+        except ApiError as exc:
+            self._error(exc.status, exc.code, exc.message, exc.details)
+        except SluiceError as exc:
+            details = exc.to_dict()
+            self._error(exc.http_status, exc.code, exc.message, details)
+        except (BrokenPipeError, ConnectionResetError):  # pragma: no cover
+            pass
+        except Exception as exc:  # noqa: BLE001
+            if self.server.verbose:
+                traceback.print_exc()
+            self._error(500, "internal_error", f"Internal server error: {exc}")
+
+    # -- GET routes -------------------------------------------------------
+    def _route_get(self, path: str) -> None:
+        app = self.server.app
+        if path == "/":
+            html = _LANDING_HTML.replace("__VERSION__", __version__).encode("utf-8")
+            self._send(200, html, "text/html; charset=utf-8")
+            return
+        if path == "/health":
+            self._json(
+                200,
+                {
+                    "status": "ok",
+                    "service": "sluice",
+                    "version": __version__,
+                    "uptime_s": round(time.time() - self.server.started_at, 2),
+                },
+            )
+            return
+        if path == "/v1/openapi.json":
+            self._json(200, openapi_spec(self.server.api_key is not None))
+            return
+
+        if not path.startswith("/v1/"):
+            raise ApiError(404, "not_found", f"No route for GET {path}")
+        if not self._authorized():
+            return
+
+        if path == "/v1/jobs":
+            self._json(200, {"success": True, "jobs": app.storage.list_jobs(limit=50)})
+            return
+        if path == "/v1/kb/stats":
+            self._json(200, {"success": True, "stats": app.storage.kb_stats()})
+            return
+        if path == "/v1/kb/documents":
+            docs = app.storage.kb_list(limit=100)
+            self._json(200, {"success": True, "documents": docs})
+            return
+        if path.startswith("/v1/jobs/"):
+            job_id = unquote(path[len("/v1/jobs/") :])
+            job = app.storage.find_job(job_id)
+            if job is None:
+                raise ApiError(404, "not_found", f"Job not found: {job_id}")
+            self._json(200, {"success": True, "job": job})
+            return
+        if path.startswith("/v1/crawl/"):
+            job_id = unquote(path[len("/v1/crawl/") :])
+            job = app.storage.get_job(job_id)
+            if job is None or job["kind"] != "crawl":
+                raise ApiError(404, "not_found", f"Crawl job not found: {job_id}")
+            payload: dict[str, Any] = {
+                "success": True,
+                "id": job["id"],
+                "status": job["status"],
+                "total": job["total"],
+                "completed": job["completed"],
+                "failed": job["failed"],
+                "errors": [],
+                "data": [],
+            }
+            result = job.get("result")
+            if isinstance(result, dict):
+                payload["data"] = result.get("data", [])
+                payload["errors"] = result.get("errors", [])
+            if job.get("error"):
+                payload["error"] = job["error"]
+            self._json(200, payload)
+            return
+        if path.startswith("/v1/kb/documents/"):
+            identifier = unquote(path[len("/v1/kb/documents/") :])
+            document = app.storage.kb_get_document(identifier)
+            if document is None:
+                raise ApiError(404, "not_found", f"Document not found: {identifier}")
+            self._json(200, {"success": True, "document": document})
+            return
+        raise ApiError(404, "not_found", f"No route for GET {path}")
+
+    # -- POST routes ------------------------------------------------------
+    def _route_post(self, path: str) -> None:
+        known = {
+            "/v1/scrape",
+            "/v1/map",
+            "/v1/search",
+            "/v1/extract",
+            "/v1/batch",
+            "/v1/crawl",
+            "/v1/kb/index",
+            "/v1/kb/search",
+        }
+        if path not in known:
+            raise ApiError(404, "not_found", f"No route for POST {path}")
+        if not self._authorized():
+            return
+        body = self._read_json()
+        app = self.server.app
+
+        if path == "/v1/scrape":
+            self._post_scrape(body)
+        elif path == "/v1/map":
+            self._post_map(body)
+        elif path == "/v1/search":
+            self._post_search(body)
+        elif path == "/v1/extract":
+            self._post_extract(body)
+        elif path == "/v1/batch":
+            self._post_batch(body)
+        elif path == "/v1/crawl":
+            self._post_crawl(body)
+        elif path == "/v1/kb/index":
+            result = app.index_url(
+                _req_str(body, "url"),
+                only_main=_opt_bool(body, "onlyMain", "only_main", default=True),
+                respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
+                max_chars=_opt_int(body, "maxChars", "max_chars", "maxChunkChars", default=1800, minimum=100, maximum=20000),
+                overlap=_opt_int(body, "overlap", default=200, minimum=0, maximum=5000),
+            )
+            self._json(200, {"success": True, "data": result.to_dict()})
+        elif path == "/v1/kb/search":
+            query = _req_str(body, "query")
+            url_filter = _pick(body, "urlFilter", "url_filter")
+            if url_filter is not None and not isinstance(url_filter, str):
+                raise ApiError(400, "invalid_request", "Field urlFilter must be a string")
+            hits = app.kb_search(
+                query,
+                limit=_opt_int(body, "limit", default=8, minimum=1, maximum=100),
+                url_filter=url_filter,
+            )
+            self._json(200, {"success": True, "data": [hit.to_dict() for hit in hits]})
+
+    def _post_scrape(self, body: dict[str, Any]) -> None:
+        app = self.server.app
+        url = _req_str(body, "url")
+        formats = _opt_str_list(body, "formats", default=["markdown"])
+        only_main = _opt_bool(body, "onlyMain", "only_main", default=True)
+        include_html = _opt_bool(body, "includeHtml", "include_html", default=False)
+        respect_robots = _opt_bool(body, "respectRobots", "respect_robots", default=False)
+        frontmatter = _opt_bool(body, "frontmatter", default=False)
+        index = _opt_bool(body, "index", default=False)
+        chunk = _opt_bool(body, "chunk", "chunks", default=False)
+        cache = _opt_optional_bool(body, "cache", "useCache", "use_cache")
+        cache_ttl = _pick(body, "cacheTtl", "cache_ttl")
+        if cache_ttl is not None and (isinstance(cache_ttl, bool) or not isinstance(cache_ttl, (int, float))):
+            raise ApiError(400, "invalid_request", "Field cacheTtl must be a number")
+        doc = app.scrape(
+            url,
+            formats=formats,
+            only_main=only_main,
+            include_html=include_html,
+            respect_robots=respect_robots,
+            cache=cache,
+            cache_ttl=float(cache_ttl) if cache_ttl is not None else None,
+            index=index,
+            chunk=chunk,
+            max_chars=_opt_int(body, "maxChars", "max_chars", default=1800, minimum=100, maximum=20000),
+            overlap=_opt_int(body, "overlap", default=200, minimum=0, maximum=5000),
+        )
+        data = doc.to_dict(include_html=include_html or "html" in formats, include_chunks=True)
+        if frontmatter:
+            data["markdown"] = with_frontmatter(doc.markdown, doc.metadata.to_dict())
+        self._json(200, {"success": True, "data": data})
+
+    def _post_map(self, body: dict[str, Any]) -> None:
+        use_sitemap = _opt_optional_bool(body, "useSitemap", "use_sitemap")
+        search = _pick(body, "search")
+        if search is not None and not isinstance(search, str):
+            raise ApiError(400, "invalid_request", "Field search must be a string")
+        max_fetch = _pick(body, "maxFetch", "max_fetch")
+        if max_fetch is not None and (isinstance(max_fetch, bool) or not isinstance(max_fetch, int) or max_fetch < 1):
+            raise ApiError(400, "invalid_request", "Field maxFetch must be a positive integer")
+        entries = self.server.app.map(
+            _req_str(body, "url"),
+            limit=_opt_int(body, "limit", default=100, minimum=1, maximum=10000),
+            use_sitemap=True if use_sitemap is None else use_sitemap,
+            deep=_opt_bool(body, "deep", default=False),
+            search=search,
+            include_paths=_opt_str_list(body, "includePaths", "include_paths"),
+            exclude_paths=_opt_str_list(body, "excludePaths", "exclude_paths"),
+            respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=True),
+            allow_subdomains=_opt_bool(body, "allowSubdomains", "allow_subdomains", default=False),
+            max_fetch=max_fetch,
+        )
+        self._json(200, {"success": True, "count": len(entries), "links": [entry.to_dict() for entry in entries]})
+
+    def _post_search(self, body: dict[str, Any]) -> None:
+        engine = _pick(body, "engine")
+        if engine is not None and not isinstance(engine, str):
+            raise ApiError(400, "invalid_request", "Field engine must be a string")
+        results = self.server.app.search(
+            _req_str(body, "query"),
+            limit=_opt_int(body, "limit", default=5, minimum=1, maximum=50),
+            engine=engine,
+            scrape=_opt_bool(body, "scrape", default=False),
+            only_main=_opt_bool(body, "onlyMain", "only_main", default=True),
+            respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
+        )
+        self._json(200, {"success": True, "data": [result.to_dict() for result in results]})
+
+    def _post_extract(self, body: dict[str, Any]) -> None:
+        schema = _pick(body, "schema")
+        if not isinstance(schema, dict) or not schema:
+            raise ApiError(400, "invalid_request", "Field schema must be a non-empty JSON object")
+        model = _pick(body, "model")
+        if model is not None and not isinstance(model, str):
+            raise ApiError(400, "invalid_request", "Field model must be a string")
+        result = self.server.app.extract(
+            _req_str(body, "url"),
+            schema,
+            use_llm=_opt_bool(body, "useLlm", "use_llm", "llm", default=False),
+            only_main=_opt_bool(body, "onlyMain", "only_main", default=True),
+            respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
+            model=model,
+        )
+        payload: dict[str, Any] = {
+            "success": True,
+            "url": result["url"],
+            "extraction": result["extraction"],
+            "data": result["data"],
+            "metadata": result["metadata"],
+        }
+        if "model" in result:
+            payload["model"] = result["model"]
+        self._json(200, payload)
+
+    def _post_batch(self, body: dict[str, Any]) -> None:
+        urls = body.get("urls")
+        if not isinstance(urls, list) or not urls or not all(isinstance(u, str) and u.strip() for u in urls):
+            raise ApiError(400, "invalid_request", "Field urls must be a non-empty list of URL strings")
+        if len(urls) > 200:
+            raise ApiError(400, "invalid_request", "At most 200 URLs are allowed per batch request")
+        include_html = _opt_bool(body, "includeHtml", "include_html", default=False)
+        result = self.server.app.batch(
+            urls,
+            concurrency=_opt_int(body, "concurrency", default=4, minimum=1, maximum=16),
+            only_main=_opt_bool(body, "onlyMain", "only_main", default=True),
+            respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
+            include_html=include_html,
+            cache=_opt_optional_bool(body, "cache"),
+            index=_opt_bool(body, "index", default=False),
+        )
+        self._json(200, {"success": True, **result.to_dict(include_html=include_html)})
+
+    def _post_crawl(self, body: dict[str, Any]) -> None:
+        app = self.server.app
+        url = _req_str(body, "url")
+        kwargs: dict[str, Any] = {
+            "max_pages": _opt_int(body, "maxPages", "max_pages", "limit", default=10, minimum=1, maximum=500),
+            "max_depth": _opt_int(body, "maxDepth", "max_depth", "depth", default=2, minimum=0, maximum=10),
+            "concurrency": _opt_int(body, "concurrency", default=4, minimum=1, maximum=16),
+            "delay": _opt_float(body, "delay", default=0.0, minimum=0.0),
+            "include_paths": _opt_str_list(body, "includePaths", "include_paths"),
+            "exclude_paths": _opt_str_list(body, "excludePaths", "exclude_paths"),
+            "allow_subdomains": _opt_bool(body, "allowSubdomains", "allow_subdomains", default=False),
+            "respect_robots": _opt_bool(body, "respectRobots", "respect_robots", default=True),
+            "use_sitemap": _opt_bool(body, "useSitemap", "use_sitemap", "sitemap", default=False),
+            "only_main": _opt_bool(body, "onlyMain", "only_main", default=True),
+            "include_html": _opt_bool(body, "includeHtml", "include_html", default=False),
+            "index": _opt_bool(body, "index", default=False),
+        }
+        # Reject invalid regexes up-front, before a job is created.
+        from .urls import compile_patterns
+
+        compile_patterns(kwargs["include_paths"])
+        compile_patterns(kwargs["exclude_paths"])
+        try:
+            from .urls import coerce_url, normalize_url
+
+            normalize_url(coerce_url(url), strip_fragment=True)
+        except Exception as exc:
+            raise ApiError(400, "invalid_url", str(exc)) from exc
+
+        job_id = uuid.uuid4().hex
+        params = dict(kwargs)
+        params["url"] = url
+        app.storage.create_job("crawl", params, job_id=job_id)
+
+        def run_job() -> None:
+            try:
+                app.crawl(url, job_id=job_id, **kwargs)
+            except Exception as exc:  # noqa: BLE001
+                app.storage.update_job(job_id, status="failed", error=app._error_payload(exc))
+
+        thread = threading.Thread(target=run_job, name=f"sluice-crawl-{job_id[:8]}", daemon=True)
+        thread.start()
+        self._json(202, {"success": True, "id": job_id, "status": "running", "url": f"/v1/crawl/{job_id}"})
+
+    # -- DELETE routes ----------------------------------------------------
+    def _route_delete(self, path: str) -> None:
+        if not path.startswith("/v1/"):
+            raise ApiError(404, "not_found", f"No route for DELETE {path}")
+        if not self._authorized():
+            return
+        app = self.server.app
+        if path.startswith("/v1/crawl/"):
+            job_id = unquote(path[len("/v1/crawl/") :])
+            job = app.storage.get_job(job_id)
+            if job is None or job["kind"] != "crawl":
+                raise ApiError(404, "not_found", f"Crawl job not found: {job_id}")
+            if job["status"] not in ("running", "pending"):
+                raise ApiError(409, "conflict", f"Crawl job is already {job['status']}")
+            app.storage.request_cancel(job_id)
+            self._json(202, {"success": True, "id": job_id, "status": "cancelling"})
+            return
+        if path.startswith("/v1/jobs/"):
+            job_id = unquote(path[len("/v1/jobs/") :])
+            if not app.storage.delete_job(job_id):
+                raise ApiError(404, "not_found", f"Job not found: {job_id}")
+            self._json(200, {"success": True, "deleted": True, "id": job_id})
+            return
+        if path.startswith("/v1/kb/documents/"):
+            identifier = unquote(path[len("/v1/kb/documents/") :])
+            deleted = app.storage.kb_delete(identifier)
+            if not deleted:
+                raise ApiError(404, "not_found", f"Document not found: {identifier}")
+            self._json(200, {"success": True, "deleted": deleted})
+            return
+        raise ApiError(404, "not_found", f"No route for DELETE {path}")
+
+
+def openapi_spec(auth_enabled: bool = False) -> dict[str, Any]:
+    """A compact OpenAPI 3.0 description of the Sluice REST API."""
+    json_body = {"application/json": {"schema": {"type": "object", "additionalProperties": True}}}
+    ok = {"description": "Success"}
+    paths: dict[str, Any] = {
+        "/health": {"get": {"summary": "Health check", "responses": {"200": ok}}},
+        "/v1/scrape": {"post": {"summary": "Scrape one URL", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v1/crawl": {"post": {"summary": "Start a crawl job", "requestBody": {"content": json_body}, "responses": {"202": ok}}},
+        "/v1/crawl/{id}": {
+            "get": {"summary": "Get crawl job status", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok}},
+            "delete": {"summary": "Cancel a crawl job", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"202": ok}},
+        },
+        "/v1/map": {"post": {"summary": "Map a site's URLs", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v1/search": {"post": {"summary": "Web search", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v1/extract": {"post": {"summary": "Extract structured data", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v1/batch": {"post": {"summary": "Batch scrape URLs", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v1/kb/index": {"post": {"summary": "Index a URL into the knowledge base", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v1/kb/search": {"post": {"summary": "Search the knowledge base", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v1/jobs": {"get": {"summary": "List crawl jobs", "responses": {"200": ok}}},
+        "/v1/openapi.json": {"get": {"summary": "This document", "responses": {"200": ok}}},
+    }
+    spec: dict[str, Any] = {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "Sluice API",
+            "version": __version__,
+            "description": "Local-first web knowledge engine for AI agents: scrape, crawl, map, search, extract, and a local BM25 knowledge base.",
+        },
+        "servers": [{"url": "http://127.0.0.1:8765"}],
+        "paths": paths,
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": {"type": "http", "scheme": "bearer"},
+            }
+        },
+    }
+    if auth_enabled:
+        spec["security"] = [{"bearerAuth": []}]
+    return spec
+
+
+def create_server(
+    app: Sluice,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    api_key: str | None = None,
+    verbose: bool = False,
+) -> SluiceHTTPServer:
+    return SluiceHTTPServer((host, port), app, api_key=api_key, verbose=verbose)
+
+
+def serve(
+    app: Sluice,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    api_key: str | None = None,
+    verbose: bool = False,
+) -> None:
+    """Run the REST API until interrupted."""
+    server = create_server(app, host, port, api_key=api_key, verbose=verbose)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:  # pragma: no cover - interactive
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()

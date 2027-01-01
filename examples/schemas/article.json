@@ -1,0 +1,11 @@
+{
+  "title": {"selector": "h1", "type": "text", "required": true},
+  "byline": {"selector": ".byline", "regex": "By\\s+(.+)"},
+  "description": {"type": "meta", "name": "description"},
+  "published": {"type": "jsonld", "path": "datePublished"},
+  "author": {"type": "jsonld", "path": "author.name"},
+  "headings": {"selector": "h2", "type": "list"},
+  "links": {"selector": "article a", "type": "list", "attr": "href"},
+  "word_count_estimate": {"selector": "article p", "type": "count"},
+  "has_code": {"selector": "article pre", "type": "exists"}
+}

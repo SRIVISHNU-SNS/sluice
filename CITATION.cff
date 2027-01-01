@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+message: "If you use Sluice in research or products, please cite it using these metadata."
+title: "Sluice: a local-first web knowledge engine for AI agents"
+abstract: >-
+  Sluice is a zero-dependency, standard-library-only Python engine that turns
+  web pages into clean, structured, searchable knowledge. It provides
+  scraping to Markdown, a polite concurrent crawler, site mapping, declarative
+  and LLM-assisted structured extraction, web search, a local BM25 knowledge
+  base backed by SQLite FTS5, a REST API, an MCP stdio server, and a typed
+  Python SDK.
+type: software
+authors:
+  - family-names: Vishnu
+    given-names: Sri
+version: 0.1.0
+date-released: "2027-01-01"
+license: MIT
+repository-code: "https://github.com/SRIVISHNU-SNS/sluice"
+keywords:
+  - web scraping
+  - markdown
+  - crawler
+  - knowledge base
+  - BM25
+  - SQLite FTS5
+  - Model Context Protocol
+  - MCP
+  - RAG
+  - LLM agents
+  - Python

@@ -1,0 +1,76 @@
+name: Bug report
+description: Report something that does not work as documented.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please do **not** include API keys,
+        cookies or private page content in this issue. For security vulnerabilities, use
+        the private security advisory link instead of opening an issue.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the actual behaviour, including the full error message or JSON error envelope if there is one.
+      placeholder: "sluice scrape https://example.com failed with ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Exact commands, Python snippet, URL pattern or HTML snippet that triggers the issue. The smaller the better.
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
+    attributes:
+      label: Interface
+      multiple: true
+      options:
+        - CLI
+        - REST API (sluice serve)
+        - MCP server (sluice mcp)
+        - Python API (from sluice import Sluice)
+        - Packaging / installation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Sluice version
+      description: Output of `sluice version` (or `sluice --version`).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version and OS
+      placeholder: "3.13.1 on Ubuntu 24.04 / Windows 11 / macOS 15"
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Relevant config (`sluice config show` with secrets masked), logs with `-v`, whether `--no-cache` changes anything, etc.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This report contains no secrets, tokens or private data.
+          required: true

@@ -1,0 +1,60 @@
+# Sluice
+
+> Sluice is a local-first, zero-dependency web knowledge engine for AI agents written in pure Python (≥ 3.11, standard library only). It turns web pages into clean Markdown, crawls sites politely, maps URLs, extracts structured data, searches the web, serves a local BM25 knowledge base over SQLite FTS5, and exposes everything through a CLI, REST API, MCP stdio server and typed Python SDK.
+
+Sluice is useful when an agent or developer needs web content as clean, deterministic context — without API keys for the default paths, without third-party packages, and without sending data to a hosted scraping service. Every cached response, crawl job, indexed chunk and search lives in one local SQLite file (`~/.sluice/sluice.db`).
+
+## Core capabilities
+
+- **Scrape**: URL → Markdown (main-content extraction, frontmatter), text, links, metadata (Open Graph, Twitter, JSON-LD), chunks, optional raw HTML.
+- **Crawl**: breadth-first, concurrent, robots-aware, depth/page limits, regex include/exclude, sitemaps, progress events, cancellation, persistent jobs.
+- **Map**: sitemap + link-graph URL discovery with optional deep crawl and search filtering.
+- **Extract**: keyless CSS/JSON-LD rule schemas, or optional OpenAI-compatible LLM mode.
+- **Search**: DuckDuckGo HTML (keyless) or Brave Search API, optionally scraping every result.
+- **Batch**: bounded concurrent scraping that preserves input order.
+- **Knowledge base**: heading-aware chunking, SQLite FTS5 index, BM25 ranking, URL-prefix filters, snippets.
+- **Interfaces**: CLI (`sluice`), REST (`sluice serve`), MCP (`sluice mcp`), Python (`from sluice import Sluice`).
+
+## Quick reference
+
+- Install from source: `pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"` (or `pipx install ...`), or `pip install -e .` in a clone.
+- Scrape: `sluice scrape https://example.com --json`
+- Scrape to a file: `sluice scrape https://example.com -o page.md --frontmatter`
+- Crawl: `sluice crawl https://docs.example.com --max-pages 25 --output ./site`
+- Map: `sluice map https://example.com --limit 500`
+- Extract: `sluice extract https://example.com --schema ./schema.json --data-only`
+- Search: `sluice search "query" --limit 5 --json` (add `--scrape` for Markdown)
+- Index: `sluice kb index https://example.com/docs` or `--file notes.md`
+- Query KB: `sluice kb search "how do I install" --limit 5 --json`
+- REST: `sluice serve --port 8765` → `POST /v1/scrape`, `/v1/crawl` (async), `/v1/map`, `/v1/search`, `/v1/extract`, `/v1/batch`, `/v1/kb/index`, `/v1/kb/search`; `GET /health`, `/v1/openapi.json`.
+- MCP: `sluice mcp` (stdio JSON-RPC 2.0; tools `sluice_scrape`, `sluice_crawl`, `sluice_map`, `sluice_extract`, `sluice_search`, `sluice_kb_index`, `sluice_kb_search`; resources `sluice://kb/<doc_id>`).
+
+## Documentation
+
+- [README](README.md): overview, quickstart, comparison, architecture
+- [Quickstart](docs/quickstart.md): install and first five commands
+- [CLI reference](docs/cli.md): every command, flag and exit code
+- [Python API](docs/python-api.md): `Sluice` client and data models
+- [REST API](docs/rest-api.md): endpoints, request fields, errors, auth
+- [MCP server](docs/mcp.md): client configuration and tool schemas
+- [Extraction](docs/extraction.md): schema language and LLM mode
+- [Knowledge base](docs/knowledge-base.md): indexing, chunking, BM25 search
+- [Configuration](docs/configuration.md): `sluice.toml`, environment variables, state directory
+- [Architecture](docs/architecture.md): module map and design decisions
+- [Benchmarks](docs/benchmarks.md): reproducible local measurements
+- [FAQ](docs/faq.md) and [Roadmap](docs/roadmap.md)
+
+## Optional configuration
+
+- `SLUICE_HOME` — state directory (default `~/.sluice`)
+- `SLUICE_CONFIG` — path to `sluice.toml`
+- `SLUICE_LLM_API_KEY`, `SLUICE_LLM_BASE_URL`, `SLUICE_LLM_MODEL` — LLM extraction (OpenAI-compatible; `OPENAI_API_KEY` also accepted)
+- `SLUICE_BRAVE_API_KEY` — Brave Search engine
+- `SLUICE_API_KEY` — bearer auth for `sluice serve`
+- `SLUICE_TIMEOUT`, `SLUICE_RETRIES`, `SLUICE_USER_AGENT`, `SLUICE_CACHE_TTL`, `SLUICE_RESPECT_ROBOTS`, `SLUICE_SEARCH_ENGINE`, `SLUICE_SERVER_HOST`, `SLUICE_SERVER_PORT`
+
+## Limitations
+
+- No JavaScript execution: pages that render content client-side are seen as their initial HTML.
+- Single-machine, single-process SQLite storage — built for developer machines and small services, not distributed crawling at web scale.
+- Rule-based extraction depends on page structure; use LLM mode or a schema tuned to the site when structure varies.

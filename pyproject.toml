@@ -1,0 +1,81 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sluice"
+dynamic = ["version"]
+description = "Local-first web knowledge engine for AI agents: scrape, crawl, map, extract, search and a local BM25 knowledge base. Zero dependencies."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Sri Vishnu" }]
+keywords = [
+    "ai-agents",
+    "bm25",
+    "crawler",
+    "firecrawl",
+    "knowledge-base",
+    "llm",
+    "markdown",
+    "mcp",
+    "rag",
+    "scraper",
+    "web-scraping",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Text Processing :: Markup :: Markdown",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "ruff>=0.4"]
+
+[project.scripts]
+sluice = "sluice.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/SRIVISHNU-SNS/sluice"
+Repository = "https://github.com/SRIVISHNU-SNS/sluice"
+Issues = "https://github.com/SRIVISHNU-SNS/sluice/issues"
+Changelog = "https://github.com/SRIVISHNU-SNS/sluice/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sluice = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "sluice.version.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]

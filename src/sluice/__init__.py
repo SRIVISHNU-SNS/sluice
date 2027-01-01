@@ -1,0 +1,80 @@
+"""Sluice — a local-first web knowledge engine for AI agents.
+
+Sluice turns the web into clean, structured, searchable knowledge with zero
+runtime dependencies beyond the Python standard library.
+
+Quick start::
+
+    from sluice import Sluice
+
+    with Sluice() as app:
+        doc = app.scrape("https://example.com")
+        print(doc.markdown)
+"""
+
+from .client import Sluice
+from .config import Config, load_config
+from .errors import (
+    ConfigError,
+    ExtractionError,
+    FetchError,
+    HTTPStatusError,
+    InvalidURLError,
+    LLMError,
+    NotFoundError,
+    RobotDisallowedError,
+    SearchError,
+    SluiceError,
+    StorageError,
+    UnsupportedContentError,
+)
+from .fetch import Fetcher, FetchOptions, FetchResponse
+from .models import (
+    BatchResult,
+    Chunk,
+    CrawlError,
+    CrawlPage,
+    CrawlResult,
+    Document,
+    IndexResult,
+    KBHit,
+    Link,
+    MapEntry,
+    Metadata,
+    SearchResult,
+)
+from .version import __version__
+
+__all__ = [
+    "Sluice",
+    "Config",
+    "load_config",
+    "FetchOptions",
+    "FetchResponse",
+    "Fetcher",
+    "Document",
+    "Metadata",
+    "Link",
+    "Chunk",
+    "CrawlResult",
+    "CrawlPage",
+    "CrawlError",
+    "MapEntry",
+    "SearchResult",
+    "KBHit",
+    "IndexResult",
+    "BatchResult",
+    "SluiceError",
+    "ConfigError",
+    "InvalidURLError",
+    "FetchError",
+    "HTTPStatusError",
+    "RobotDisallowedError",
+    "ExtractionError",
+    "UnsupportedContentError",
+    "SearchError",
+    "NotFoundError",
+    "LLMError",
+    "StorageError",
+    "__version__",
+]

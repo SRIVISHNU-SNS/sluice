@@ -1,0 +1,302 @@
+# FAQ
+
+## General
+
+### What is Sluice, in one sentence?
+
+A local-first, zero-dependency Python engine that turns web pages into clean
+Markdown and structured data, and makes them searchable through a built-in BM25
+knowledge base — usable from a CLI, a REST API, an MCP server and a typed Python
+SDK.
+
+### How is it different from Firecrawl or a hosted scraping API?
+
+- **Runs locally.** No account, no API key for scraping, crawling, mapping,
+  extracting, searching (DuckDuckGo) or the knowledge base. Nothing is uploaded
+  to a third party.
+- **Zero runtime dependencies.** Pure Python standard library, Python ≥ 3.11.
+  No Node, no browser binary, no compiled extensions.
+- **Includes a knowledge base.** Scraped and crawled pages can be indexed into
+  SQLite FTS5 and queried with BM25 immediately — no separate vector database or
+  search service.
+- **Speaks MCP.** `sluice mcp` plugs the whole engine into Claude, Cursor, Codex
+  and other MCP hosts with seven tools and browsable resources.
+- **Firecrawl-compatible shapes where it helps.** The REST API and CLI use
+  `{ "success": true, "data": ... }` envelopes and `camelCase` request fields, so
+  much of an existing Firecrawl-style integration maps over with small changes.
+
+What Sluice does **not** do is run a real browser. If a site is a
+JavaScript-only single-page app that returns an empty shell without a headless
+browser, Sluice will see the empty shell. See [JavaScript-heavy sites](#what-about-javascript-heavy-sites).
+
+### Is it production-ready?
+
+It is version 0.1.0. The engine is complete, tested with 244 offline tests,
+lint-clean with ruff, and used end-to-end through all four interfaces. It is
+aimed at developer machines, local agents, small internal services and research
+pipelines. See [SECURITY.md](../SECURITY.md) for deployment hardening notes and
+the [roadmap](roadmap.md) for what is planned next.
+
+### Does it need Python installed?
+
+Yes — Python 3.11 or newer. There are no other runtime requirements.
+
+## Installation and setup
+
+### Why is `pip install sluice` not working?
+
+Sluice is not published on PyPI yet. Install from Git:
+
+```bash
+pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"
+```
+
+or from a clone with `pip install -e .`. Publishing is on the
+[roadmap](roadmap.md).
+
+### `sluice` is not recognised / not on PATH
+
+The console script is installed into your Python scripts directory, which may
+not be on `PATH`. Use `python -m sluice ...` instead, or add the scripts
+directory to `PATH`, or install with `pipx` which manages PATH for you.
+
+### Do I need API keys?
+
+No for: scrape, crawl, map, rule-based extract, DuckDuckGo search, batch and the
+knowledge base. Optional keys:
+
+| Feature | Key |
+| --- | --- |
+| LLM extraction (`--llm`) | `SLUICE_LLM_API_KEY` (or `OPENAI_API_KEY`) |
+| Brave Search (`--engine brave`) | `SLUICE_BRAVE_API_KEY` |
+| REST API auth (`serve --api-key`) | `SLUICE_API_KEY` |
+
+### Where is my data stored?
+
+In `~/.sluice/sluice.db` by default (HTTP cache, crawl jobs, knowledge base).
+Override with `--home DIR`, `SLUICE_HOME` or `[sluice] home` in `sluice.toml`.
+Deleting that directory resets everything.
+
+### How do I use an isolated state directory per project?
+
+Create a `sluice.toml` in the project root:
+
+```toml
+[sluice]
+home = ".sluice"
+```
+
+Relative `home` paths are resolved against the config file's directory.
+
+## Scraping and crawling
+
+### Why did a page come back mostly empty?
+
+The most common cause is client-side rendering: content injected by JavaScript
+after load is not visible to a non-browser scraper. Other causes:
+
+- the page returned a non-HTML binary (PDF, image) — Sluice raises
+  `UnsupportedContentError` / `unsupported_content`;
+- an upstream 4xx/5xx status raised `HTTPStatusError` (check with
+  `raise_for_status=False` in Python or read the error message);
+- the readability pass chose an unusual main-content node. Try `--full` /
+  `only_main=False` and compare.
+
+### What about JavaScript-heavy sites?
+
+Sluice does not embed a browser engine. For sites whose HTML contains the content
+(server-rendered pages, most documentation, blogs, news, e-commerce product
+pages, GitHub, Wikipedia), it works well. For SPAs that need JavaScript, fetch
+the underlying API/JSON endpoints directly (`/v1/scrape` handles JSON responses
+too), use server-side rendering or a pre-rendering service, or use a
+browser-capable tool alongside Sluice. A pluggable browser renderer is on the
+[roadmap](roadmap.md).
+
+### Does Sluice respect robots.txt?
+
+- `crawl` and `map`: **yes by default**. `Crawl-delay` is honoured, and
+  `Sitemap` directives are used by `map`.
+- `scrape`, `extract`, `search --scrape`, `batch`, `kb index`: **no by default**
+  (single-page fetches, matching common scraper behavior). Pass
+  `--respect-robots` / `respect_robots=True` to enforce it.
+- `--no-robots` or `respect_robots=False` disables enforcement for crawl/map.
+
+robots.txt is an etiquette mechanism, not a security boundary. Use the tool
+responsibly and obey site terms.
+
+### How do I crawl only part of a site?
+
+Use regex path filters and depth/page limits:
+
+```bash
+sluice crawl https://docs.example.com/ --include "/docs/" --exclude "/docs/legacy/" --max-depth 3 --max-pages 100
+```
+
+`--include` / `--exclude` are Python regexes searched against the full URL
+string (scheme, host, path and query), so anchor them with `^https://...` if you
+need to. They apply to discovered URLs; the start URL is always processed.
+`--allow-subdomains` widens host scope. `--sitemap` seeds the queue from
+`sitemap.xml`.
+
+### Why is my crawl slow?
+
+Crawls are polite by default: one request at a time per host is paced by
+`--delay` and `Crawl-delay`, page fetches are sequential per worker, and
+`concurrency` defaults to 4 (max 16 in the REST API). Increase `--concurrency`
+for fast local servers, keep `--delay` low for sites that allow it, and leave
+`Crawl-delay` in charge for public sites. The HTTP cache (on by default) makes
+re-crawls fast.
+
+### Can I resume an interrupted crawl?
+
+Crawl jobs are persisted with progress, errors and results, and can be inspected
+with `sluice jobs list` / `sluice jobs show`. There is no built-in queue resume
+across processes yet; the HTTP cache means re-running skips fresh pages within
+the cache TTL. Resume/incremental crawling is on the roadmap.
+
+### What does `map` return vs `crawl`?
+
+`map` discovers URLs without scraping page bodies (unless `--deep`): it returns
+`url`, `source` (`start`, `sitemap`, `link`, `crawl`) and optional `title`.
+`crawl` fetches and converts each page into full Markdown documents with
+metadata.
+
+## Extraction
+
+### Rule extraction returned `null` / an empty list for my selector
+
+Check in order:
+
+1. Is the content inside the page's main content? Try `--full` to run against the
+   whole document.
+2. Does the selector actually match? Selectors follow standard CSS; the engine
+   supports the selectors listed in [extraction.md](extraction.md).
+3. Is the value removed by `regex` / `transform`? A failed `int`/`float`
+   transform falls back to the default.
+4. Is `required` set? A missing required value raises `ExtractionError` instead
+   of returning null.
+
+### Why does LLM extraction say no API key?
+
+LLM mode requires `SLUICE_LLM_API_KEY` (or `OPENAI_API_KEY`), `--llm-key`, or
+`[llm] api_key` in `sluice.toml`. Rule-based extraction does not need any key —
+drop `--llm`.
+
+### Can I use a local model for LLM extraction?
+
+Yes. Point `--llm-base-url` (or `SLUICE_LLM_BASE_URL`) at any OpenAI-compatible
+endpoint, e.g. Ollama, vLLM, LM Studio, llama.cpp server, and pass any non-empty
+`--llm-key` if the server requires one.
+
+```bash
+sluice extract URL --schema ./schema.json --llm \
+  --llm-base-url http://localhost:11434/v1 --model llama3.1 --llm-key local
+```
+
+### Does LLM mode send my API key anywhere else?
+
+No. Requests go only to `<base_url>/chat/completions` with the bearer token you
+configured. The scraped Markdown (up to 30,000 characters) and your schema are
+sent to that endpoint. Everything else stays local.
+
+## Search
+
+### Why does DuckDuckGo search fail?
+
+DuckDuckGo's HTML endpoint rate-limits automated clients (HTTP 202, 403 or 429).
+Sluice reports this as `search_error` and suggests Brave. For reliable search
+volume, configure `SLUICE_BRAVE_API_KEY` and use `--engine brave`. Also make
+sure your `User-Agent` is set to something identifiable rather than a generic
+default (`SLUICE_USER_AGENT`).
+
+### Does search scrape results by default?
+
+No. `--scrape` fetches every result page and adds `markdown` and `metadata` to
+each result; individual scrape failures are skipped silently (the item simply
+lacks those fields).
+
+## Knowledge base
+
+### How are queries interpreted?
+
+As plain words, OR-ed together and quoted for FTS5. FTS operators in your query
+are treated literally. Terms in `title` weigh 2.0, headings 1.5, body text 1.0,
+and URL is not ranked. See [knowledge-base.md](knowledge-base.md#searching).
+
+### Is it semantic search?
+
+No — it is BM25 lexical full-text search over SQLite FTS5. It is fast, exact,
+dependency-free and works offline. Chunks (with heading paths and text) are
+designed to be embedded if you want to add a vector index on top; semantic /
+hybrid retrieval is on the roadmap.
+
+### Why does re-indexing create a new document or update the existing one?
+
+Document ids are `sha1(url)[:16]`. Re-indexing the same URL replaces its chunks
+atomically. Different URLs are separate documents even if their content is
+identical.
+
+### How do I clear the knowledge base?
+
+`sluice kb clear --yes` (without `--yes` it refuses and exits with code 2), or
+delete one document with `sluice kb delete <id-or-url>`, or delete the whole
+state directory.
+
+## Interfaces
+
+### MCP server starts but the host shows no tools
+
+- Ensure the host launches `sluice` from `PATH`, or use
+  `"command": "python", "args": ["-m", "sluice", "mcp"]` with `PYTHONPATH`
+  pointing at `src/` or the installed package.
+- Check that nothing writes to stdout except JSON-RPC (Sluice keeps stdout
+  clean; don't add wrappers that print banners).
+- Test the handshake manually with
+  `python examples/mcp_stdio_client.py`.
+
+### REST API returns `401 unauthorized`
+
+An API key is configured (`--api-key`, `SLUICE_API_KEY` or `[server] api_key`).
+Send `Authorization: Bearer <key>` or `X-API-Key: <key>`. `/health`,
+`/v1/openapi.json` and `/` never require auth.
+
+### REST API returns `411 length_required`
+
+`POST` requests must include a `Content-Length` header (every normal HTTP client
+does). If you are scripting raw sockets or using chunked transfer encoding,
+switch to a client that sets `Content-Length`.
+
+### REST API returns `413 payload_too_large`
+
+Request bodies are capped at 2 MiB. Split large batches (the API also caps a
+batch at 200 URLs and a crawl at 500 pages).
+
+### A crawl via REST stays `running` forever
+
+Large crawls take time. Poll `GET /v1/crawl/{id}`; counters update as pages
+complete. If the job fails, its status becomes `failed` with an `error` object.
+`DELETE /v1/crawl/{id}` requests cancellation. Closing the server or the
+`Sluice` instance while a job runs stops its progress.
+
+### Why does `--json` print an error to stderr as well as stdout?
+
+Machine-readable error envelopes go to stdout so `| jq` pipelines still receive
+structured failure details; a one-line human message goes to stderr. Exit code is
+1 for runtime errors and 2 for usage errors.
+
+## Contributing and project
+
+### How can I contribute?
+
+Start with [CONTRIBUTING.md](../CONTRIBUTING.md). Tests must be offline, runtime
+dependencies are not accepted, and every behaviour change needs a test.
+
+### Why "Sluice"?
+
+A sluice is a channel that controls water flow and separates what passes through
+from what doesn't — much like turning a noisy web page into clean knowledge.
+
+### How do I report a security issue?
+
+Privately through GitHub's security advisory form, as described in
+[SECURITY.md](../SECURITY.md). Please don't open a public issue.

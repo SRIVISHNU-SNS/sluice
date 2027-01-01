@@ -1,0 +1,274 @@
+# MCP server
+
+Sluice includes a [Model Context Protocol](https://modelcontextprotocol.io)
+server so AI agents can use it as a tool provider. It speaks newline-delimited
+JSON-RPC 2.0 over stdio, uses only the Python standard library, and ships as the
+`sluice mcp` command.
+
+```bash
+sluice mcp
+```
+
+The process reads one JSON-RPC message per line on stdin and writes one
+response per line on stdout. Notifications (messages without an `id`) never
+produce output. JSON-RPC batch arrays are supported. All logs stay off stdout so
+the protocol stream is never corrupted.
+
+## Client configuration
+
+Pick the entry that matches your MCP host. The important part is always the same:
+run `sluice` with the single argument `mcp`.
+
+### Claude Desktop / Claude Code
+
+Add to `claude_desktop_config.json` (or `.mcp.json` for Claude Code):
+
+```json
+{
+  "mcpServers": {
+    "sluice": {
+      "command": "sluice",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Cursor
+
+`.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "sluice": {
+      "command": "sluice",
+      "args": ["mcp"],
+      "env": { "SLUICE_HOME": "/absolute/path/to/sluice-state" }
+    }
+  }
+}
+```
+
+### Codex CLI
+
+`~/.codex/config.toml`:
+
+```toml
+[mcp_servers.sluice]
+command = "sluice"
+args = ["mcp"]
+```
+
+### Other hosts / running from a checkout
+
+If `sluice` is not on the host's `PATH`, point at the interpreter and module:
+
+```json
+{
+  "mcpServers": {
+    "sluice": {
+      "command": "python",
+      "args": ["-m", "sluice", "mcp"],
+      "env": { "PYTHONPATH": "/absolute/path/to/sluice/src" }
+    }
+  }
+}
+```
+
+Or use the console script installed by pip/pipx. The MCP host inherits the
+environment you give it, so `SLUICE_HOME`, `SLUICE_LLM_API_KEY`,
+`SLUICE_BRAVE_API_KEY` and the other [configuration](configuration.md) variables
+work exactly as they do in the CLI.
+
+## Protocol support
+
+| Method | Behaviour |
+| --- | --- |
+| `initialize` | Returns protocol version (`2025-03-26` by default, echoing the client's requested version), capabilities, `serverInfo` (`sluice`, current version) and `instructions` |
+| `notifications/*` | Accepted silently (for example `notifications/initialized`) |
+| `ping` | Returns `{}` |
+| `tools/list` | Returns the seven tool schemas |
+| `tools/call` | Executes a tool and returns a text content block |
+| `resources/list` | Lists indexed knowledge-base documents as `sluice://kb/<doc_id>` |
+| `resources/read` | Returns the stored Markdown for a `sluice://kb/<doc_id>` URI |
+| `prompts/list` | Returns `{ "prompts": [] }` |
+
+Errors follow JSON-RPC 2.0: `-32700` parse error, `-32600` invalid request,
+`-32601` method not found, `-32602` invalid params, `-32603` internal error,
+`-32002` resource not found. Tool execution failures are **not** protocol
+errors: `tools/call` returns a normal result with `"isError": true` and a text
+payload `{"error": "...", "code": "..."}` so the model can read and recover from
+them.
+
+The server negotiates `protocolVersion` by echoing whatever the client sends in
+`initialize` (falling back to `2025-03-26`). Tool results longer than
+`400,000` characters are truncated with a marker so a runaway crawl cannot blow
+up an agent's context window.
+
+## Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `sluice_scrape` | Fetch one URL and return clean Markdown (with frontmatter) or a JSON envelope |
+| `sluice_crawl` | Crawl a site breadth-first and return Markdown for each page |
+| `sluice_map` | Discover URLs on a site from its sitemap and link graph |
+| `sluice_extract` | Extract structured JSON with a schema (rules by default, optional LLM) |
+| `sluice_search` | Web search with DuckDuckGo HTML or Brave, optionally scraping results |
+| `sluice_kb_index` | Scrape a URL and index it into the local knowledge base |
+| `sluice_kb_search` | BM25 search over the local knowledge base |
+
+All tools accept a JSON object as `arguments`. Integer arguments outside their
+documented bounds are clamped, not rejected; wrong types produce an error result.
+
+### `sluice_scrape`
+
+| Argument | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `url` *(required)* | string | — | URL to scrape |
+| `format` | `"markdown"` \| `"json"` | `"markdown"` | Markdown with frontmatter, or `{ "success": true, "data": ... }` |
+| `only_main` | bool | `true` | Extract main content |
+| `respect_robots` | bool | `false` | Refuse disallowed URLs |
+| `frontmatter` | bool | `true` | Prepend YAML frontmatter in markdown format |
+| `cache` | bool | client default | Override the HTTP cache for this call |
+
+### `sluice_crawl`
+
+| Argument | Type | Default | Bounds |
+| --- | --- | --- | --- |
+| `url` *(required)* | string | — | |
+| `max_pages` | int | `10` | 1–100 |
+| `max_depth` | int | `2` | 0–5 |
+| `concurrency` | int | `4` | 1–8 |
+| `respect_robots` | bool | `true` | |
+| `only_main` | bool | `true` | |
+| `use_sitemap` | bool | `false` | |
+| `include_paths` | string[] | `[]` | Regexes |
+| `exclude_paths` | string[] | `[]` | Regexes |
+| `include_markdown` | bool | `true` | Set `false` to omit page bodies |
+| `index` | bool | `false` | Index crawled pages into the KB |
+
+Result text is JSON: `{ id, status, start_url, completed, failed, pages: [{ url, depth, title, markdown? }], errors: [...] }`.
+
+### `sluice_map`
+
+| Argument | Type | Default | Bounds |
+| --- | --- | --- | --- |
+| `url` *(required)* | string | — | |
+| `limit` | int | `50` | 1–1000 |
+| `search` | string | — | Every term must match URL or title |
+| `deep` | bool | `false` | Fetch pages to discover more links |
+| `use_sitemap` | bool | `true` | |
+| `respect_robots` | bool | `true` | |
+| `include_paths` | string[] | `[]` | |
+| `exclude_paths` | string[] | `[]` | |
+
+Result text: `{ "count": n, "links": [{ "url", "source", "title?" }] }`.
+
+### `sluice_extract`
+
+| Argument | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `url` *(required)* | string | — | |
+| `schema` *(required)* | object | — | Non-empty schema object; see [extraction.md](extraction.md) |
+| `llm` | bool | `false` | Use an OpenAI-compatible model |
+| `only_main` | bool | `true` | Rule mode |
+| `respect_robots` | bool | `false` | |
+| `model` | string | config | LLM model name |
+
+Result text: `{ url, extraction: "rules" | "llm", data, model? }`.
+
+### `sluice_search`
+
+| Argument | Type | Default | Bounds |
+| --- | --- | --- | --- |
+| `query` *(required)* | string | — | |
+| `limit` | int | `5` | 1–20 |
+| `engine` | `"ddg"` \| `"brave"` | config | |
+| `scrape` | bool | `false` | Scrape each result |
+
+Result text: `{ "results": [{ position, title, url, snippet, markdown?, metadata? }] }`.
+
+### `sluice_kb_index`
+
+| Argument | Type | Default |
+| --- | --- | --- |
+| `url` *(required)* | string | — |
+| `only_main` | bool | `true` |
+| `respect_robots` | bool | `false` |
+
+Result text: `{ "document_id", "url", "chunks", "chars" }`.
+
+### `sluice_kb_search`
+
+| Argument | Type | Default | Bounds |
+| --- | --- | --- | --- |
+| `query` *(required)* | string | — | |
+| `limit` | int | `8` | 1–50 |
+| `url_filter` | string | — | URL prefix filter |
+
+Result text: `{ "results": [KBHit…] }`.
+
+## Resources
+
+Indexed knowledge-base documents are exposed as resources so hosts can attach
+them directly to a conversation:
+
+- `resources/list` returns up to 100 entries:
+  ```json
+  {
+    "resources": [
+      {
+        "uri": "sluice://kb/4ac24f7698628da6",
+        "name": "Installation — Docs",
+        "description": "https://example.com/docs/install",
+        "mimeType": "text/markdown"
+      }
+    ]
+  }
+  ```
+- `resources/read` with `{"uri": "sluice://kb/<doc_id>"}` returns the stored
+  Markdown:
+  ```json
+  {
+    "contents": [
+      { "uri": "sluice://kb/4ac24f7698628da6", "mimeType": "text/markdown", "text": "# Installation\n…" }
+    ]
+  }
+  ```
+- Unknown URIs return JSON-RPC error `-32002`.
+
+Resources reflect the same SQLite knowledge base as `sluice kb`.
+
+## Try it from the terminal
+
+Pipe newline-delimited JSON into the server:
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"demo","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sluice_scrape","arguments":{"url":"https://example.com"}}}' \
+  | sluice mcp
+```
+
+The repository includes a complete standard-library client that performs the
+handshake, scrapes, indexes and searches offline:
+
+```bash
+python examples/mcp_stdio_client.py
+```
+
+## Security and state
+
+- The MCP server shares the configured Sluice home directory (`~/.sluice` by
+  default). Indexed documents and cache persist between agent sessions.
+- Set `SLUICE_HOME` in the host configuration to give each agent its own state.
+- `sluice mcp` honours `robots.txt` for crawl and map by default; `scrape`,
+  `extract` and `kb index` accept `respect_robots: true` when you want it.
+- `sluice_extract` with `llm: true` sends page text to the configured LLM
+  provider. Treat web content as untrusted input.
+- There is no authentication on stdio; the host process already has whatever
+  access you give it. Do not expose the stdio transport over a network without a
+  proxy that adds authentication.

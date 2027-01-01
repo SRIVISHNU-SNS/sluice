@@ -1,0 +1,18 @@
+{
+  "name": {"selector": "h1", "type": "text", "required": true},
+  "sku": {"selector": "[data-sku]", "type": "attr", "attr": "data-sku"},
+  "brand": {"type": "jsonld", "path": "brand.name"},
+  "currency": {"type": "jsonld", "path": "offers.priceCurrency"},
+  "price": {"selector": ".price", "regex": "\\$([\\d.,]+)", "transform": ["strip", "float"]},
+  "rating": {"selector": ".byline", "regex": "([\\d.]+) / 5", "transform": "float"},
+  "review_count": {"selector": ".byline", "regex": "\\((\\d+) reviews\\)", "transform": "int"},
+  "badges": {"selector": ".badge", "type": "list"},
+  "in_stock": {"selector": ".badge", "type": "exists"},
+  "meta": {
+    "type": "object",
+    "properties": {
+      "title": {"type": "title"},
+      "description": {"type": "meta", "name": "description"}
+    }
+  }
+}
