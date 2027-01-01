@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/brand/sluice-fullmark-reverse.svg">
+    <img src="../assets/brand/sluice-fullmark.svg" alt="Sluice" width="190">
+  </picture>
+</p>
+
 # Architecture
 
 Sluice is a single Python package with a small engine at its core and four thin
@@ -5,7 +12,7 @@ interfaces on top: CLI, REST API, MCP server and Python SDK. Every interface
 calls the same `Sluice` client, and everything persistent goes through one
 SQLite file.
 
-![Sluice architecture](../assets/architecture.svg)
+![Sluice architecture](../assets/brand/architecture.png)
 
 ## Design principles
 

@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/sluice-fullmark-reverse.svg">
+    <img src="assets/brand/sluice-fullmark.svg" alt="Sluice" width="200">
+  </picture>
+</p>
+
 # Changelog
 
 All notable changes to this project are documented in this file.
@@ -6,6 +13,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- **Brand identity** — a complete visual kit under `assets/brand/`: the arch mark
+  and outlined lowercase wordmark (fullmark, mark and wordmark in light and
+  reverse), favicon set, GitHub/social avatar, the supplied crimson halftone
+  plate, README banner, social preview card, brand sheet, terminal demo and
+  architecture diagram, with a brand guide in `assets/brand/README.md`.
+- **Static landing page** — `site/` is a self-contained product page with
+  capabilities, interface tabs (CLI, Python SDK, REST, MCP), benchmark figures,
+  architecture and quickstart, using the four-colour palette and self-hosted
+  Geist / Geist Mono subsets under the SIL Open Font License 1.1. Deployed to
+  GitHub Pages by `.github/workflows/pages.yml`.
+- **Documentation headers** — every guide, the README, contributing, security,
+  code of conduct, changelog and examples index opens with the Sluice fullmark.
+
+### Changed
+
+- **REST landing page** — `GET /` on `sluice serve` is now a branded reference
+  page with the palette, full endpoint table, quick-start request and links to
+  the OpenAPI document.
+- **README and docs** — new banner, palette-matched badges, terminal and
+  architecture graphics, project map and brand section.
 
 ## [0.1.0] - 2027-01-01
 

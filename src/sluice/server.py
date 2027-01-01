@@ -33,41 +33,147 @@ _LANDING_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sluice API</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-         max-width: 46rem; margin: 4rem auto; padding: 0 1.25rem; }
-  h1 { font-size: 1.9rem; letter-spacing: -0.02em; margin-bottom: 0.25rem; }
-  p.lead { opacity: 0.75; margin-top: 0; }
-  code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-  pre { background: rgba(127,127,127,0.12); padding: 1rem; border-radius: 10px; overflow-x: auto; }
-  table { border-collapse: collapse; width: 100%; margin: 1.5rem 0; }
-  td, th { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid rgba(127,127,127,0.25); }
-  .muted { opacity: 0.7; font-size: 0.9rem; }
+  :root {
+    --ink: #1B0709; --crimson: #7A1218; --paper: #F6EDE1; --bone: #FBF3E6;
+    --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.65 var(--sans);
+         -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 60rem; margin: 0 auto; padding: 0 1.5rem; }
+  .hero { position: relative; overflow: hidden; background: var(--crimson); color: var(--bone); }
+  .hero::before { content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(circle, rgba(251,243,230,.22) 1.1px, transparent 1.4px);
+    background-size: 14px 14px; opacity: .5;
+    -webkit-mask-image: radial-gradient(ellipse 90% 130% at 88% 12%, #000 0%, transparent 72%);
+    mask-image: radial-gradient(ellipse 90% 130% at 88% 12%, #000 0%, transparent 72%); }
+  .hero::after { content: ""; position: absolute; inset: 0;
+    background: radial-gradient(ellipse 80% 120% at 15% 100%, rgba(27,7,9,.55) 0%, transparent 68%); }
+  .hero .wrap { position: relative; z-index: 1; padding-top: 3.25rem; padding-bottom: 3.1rem; }
+  .brand { display: flex; align-items: center; gap: .65rem; margin: 0;
+           font: 600 .72rem/1 var(--mono); letter-spacing: .2em; text-transform: uppercase;
+           color: rgba(251,243,230,.78); }
+  .brand svg { display: block; }
+  h1 { margin: 1.5rem 0 0; font-size: clamp(2.2rem, 5vw, 3.1rem); line-height: 1.05;
+       letter-spacing: -.03em; font-weight: 700; }
+  .lead { margin: .85rem 0 0; max-width: 36rem; font-size: 1.08rem; line-height: 1.55;
+          color: rgba(251,243,230,.84); }
+  .meta { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.5rem 0 0; padding: 0; list-style: none;
+          font: 500 .68rem/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; }
+  .meta li { padding: .48rem .7rem; border: 1px solid rgba(251,243,230,.28); border-radius: 999px;
+             color: rgba(251,243,230,.86); }
+  .meta li b { font-weight: 600; color: var(--bone); }
+  main { padding: 2.6rem 1.5rem 3.5rem; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 2.5rem; align-items: start; }
+  @media (max-width: 820px) { .cols { grid-template-columns: 1fr; gap: 2rem; } }
+  h2 { margin: 0 0 .9rem; font: 600 .7rem/1 var(--mono); letter-spacing: .18em;
+       text-transform: uppercase; color: var(--crimson); }
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: left; font: 500 .66rem/1 var(--mono); letter-spacing: .14em; text-transform: uppercase;
+       color: rgba(27,7,9,.5); padding: 0 .55rem .55rem; border-bottom: 1px solid rgba(27,7,9,.18); }
+  td { text-align: left; padding: .55rem .55rem; border-bottom: 1px solid rgba(27,7,9,.1);
+       font-size: .91rem; vertical-align: top; }
+  td.m, td.e { font-family: var(--mono); font-size: .8rem; white-space: nowrap; }
+  td.m { font-weight: 600; color: var(--crimson); width: 4.6rem; }
+  td.e { color: var(--ink); }
+  td.p { color: rgba(27,7,9,.76); }
+  pre { margin: 0; background: var(--ink); color: var(--bone); padding: 1.1rem 1.2rem;
+        border-radius: 12px; overflow-x: auto; font: .8rem/1.7 var(--mono); }
+  pre .c { color: rgba(251,243,230,.5); }
+  .note { margin: .9rem 0 0; font-size: .86rem; color: rgba(27,7,9,.62); }
+  .note code { font-family: var(--mono); font-size: .8rem; color: var(--crimson);
+               background: rgba(122,18,24,.08); padding: .08rem .32rem; border-radius: 4px; }
+  .aside { border: 1px solid rgba(27,7,9,.13); border-radius: 14px; padding: 1.25rem 1.3rem;
+           background: var(--bone); }
+  .aside p { margin: 0; font-size: .89rem; color: rgba(27,7,9,.72); }
+  .aside p + p { margin-top: .8rem; }
+  .aside strong { color: var(--ink); font-weight: 600; }
+  .aside code { font-family: var(--mono); font-size: .78rem; color: var(--crimson); }
+  .links { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: 1rem; }
+  .links a { display: inline-block; padding: .4rem .68rem; border-radius: 8px; text-decoration: none;
+             font: 500 .74rem/1 var(--mono); color: var(--crimson); border: 1px solid rgba(122,18,24,.3);
+             background: rgba(122,18,24,.05); }
+  .links a:hover { background: var(--crimson); color: var(--bone); border-color: var(--crimson); }
+  footer { border-top: 1px solid rgba(27,7,9,.12); }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1.5rem;
+                 padding-top: 1.1rem; padding-bottom: 1.6rem;
+                 font: .7rem/1.6 var(--mono); letter-spacing: .08em; color: rgba(27,7,9,.55); }
+  footer a { color: var(--crimson); text-decoration: none; }
 </style>
 </head>
 <body>
-<h1>Sluice</h1>
-<p class="lead">Local-first web knowledge engine for AI agents. This server exposes the Sluice engine over HTTP.</p>
-<table>
-  <tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr>
-  <tr><td>POST</td><td><code>/v1/scrape</code></td><td>Turn one URL into clean Markdown + metadata</td></tr>
-  <tr><td>POST</td><td><code>/v1/crawl</code></td><td>Start an async site crawl (returns a job id)</td></tr>
-  <tr><td>GET</td><td><code>/v1/crawl/{id}</code></td><td>Poll crawl status and results</td></tr>
-  <tr><td>DELETE</td><td><code>/v1/crawl/{id}</code></td><td>Cancel a running crawl</td></tr>
-  <tr><td>POST</td><td><code>/v1/map</code></td><td>Discover URLs on a site</td></tr>
-  <tr><td>POST</td><td><code>/v1/search</code></td><td>Web search, optionally scraping results</td></tr>
-  <tr><td>POST</td><td><code>/v1/extract</code></td><td>Structured extraction with a schema</td></tr>
-  <tr><td>POST</td><td><code>/v1/batch</code></td><td>Scrape many URLs at once</td></tr>
-  <tr><td>POST</td><td><code>/v1/kb/index</code></td><td>Index a URL into the local knowledge base</td></tr>
-  <tr><td>POST</td><td><code>/v1/kb/search</code></td><td>BM25 search over indexed chunks</td></tr>
-  <tr><td>GET</td><td><code>/v1/jobs</code></td><td>List recent crawl jobs</td></tr>
-  <tr><td>GET</td><td><code>/health</code></td><td>Liveness probe</td></tr>
-  <tr><td>GET</td><td><code>/v1/openapi.json</code></td><td>OpenAPI description</td></tr>
-</table>
-<pre>curl -s http://HOST:PORT/v1/scrape \\
+<header class="hero">
+  <div class="wrap">
+    <p class="brand">
+      <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
+        <g fill="#FBF3E6">
+          <path d="M8 56 V31 A24 24 0 0 1 56 31 V56 H46 V31 A14 14 0 0 0 18 31 V56 Z"/>
+          <rect x="27" y="35" width="10" height="21" rx="5"/>
+          <circle cx="32" cy="23.4" r="4.4"/>
+        </g>
+      </svg>
+      Sluice &mdash; local REST API
+    </p>
+    <h1>The web, sluiced.</h1>
+    <p class="lead">Local-first web knowledge engine for AI agents. This server exposes the Sluice engine over HTTP.</p>
+    <ul class="meta">
+      <li><b>v__VERSION__</b></li>
+      <li>REST + OpenAPI 3.0</li>
+      <li>JSON in &middot; JSON out</li>
+      <li>Zero dependencies</li>
+    </ul>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="cols">
+    <section>
+      <h2>Endpoints</h2>
+      <table>
+        <thead><tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td class="m">POST</td><td class="e">/v1/scrape</td><td class="p">Turn one URL into clean Markdown + metadata</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/crawl</td><td class="p">Start an async site crawl (returns a job id)</td></tr>
+          <tr><td class="m">GET</td><td class="e">/v1/crawl/{id}</td><td class="p">Poll crawl status and results</td></tr>
+          <tr><td class="m">DELETE</td><td class="e">/v1/crawl/{id}</td><td class="p">Cancel a running crawl</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/map</td><td class="p">Discover URLs on a site</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/search</td><td class="p">Web search, optionally scraping results</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/extract</td><td class="p">Structured extraction with a schema</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/batch</td><td class="p">Scrape many URLs at once</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/kb/index</td><td class="p">Index a URL into the local knowledge base</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/kb/search</td><td class="p">BM25 search over indexed chunks</td></tr>
+          <tr><td class="m">GET</td><td class="e">/v1/jobs</td><td class="p">List recent crawl jobs</td></tr>
+          <tr><td class="m">GET</td><td class="e">/health</td><td class="p">Liveness probe</td></tr>
+          <tr><td class="m">GET</td><td class="e">/v1/openapi.json</td><td class="p">OpenAPI description</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <aside class="aside">
+      <h2>Quick start</h2>
+      <pre><span class="c"># scrape one page to Markdown</span>
+curl -s http://HOST:PORT/v1/scrape \\
   -H "Content-Type: application/json" \\
   -d '{"url": "https://example.com"}'</pre>
-<p class="muted">Sluice v__VERSION__ &middot; docs in the repository under <code>docs/</code></p>
+      <p style="margin-top:1rem">Every response wraps its payload as <code>{ "success": true, "data": ... }</code>. See <code>/v1/openapi.json</code> for the full schema.</p>
+      <p><strong>Local by default.</strong> Binds to <code>127.0.0.1</code>, stores state in one SQLite file, and needs no API key unless you enable auth.</p>
+      <div class="links">
+        <a href="/health">/health</a>
+        <a href="/v1/openapi.json">OpenAPI</a>
+        <a href="https://github.com/SRIVISHNU-SNS/sluice">GitHub</a>
+      </div>
+    </aside>
+  </div>
+  <p class="note">Sluice v__VERSION__ &middot; MIT &middot; docs in the repository under <code>docs/</code>, and the CLI/MCP interfaces run with <code>sluice --help</code> and <code>sluice mcp</code>.</p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Sluice &mdash; local-first web knowledge engine for AI agents</span>
+    <span><a href="https://github.com/SRIVISHNU-SNS/sluice">github.com/SRIVISHNU-SNS/sluice</a></span>
+  </div>
+</footer>
 </body>
 </html>
 """

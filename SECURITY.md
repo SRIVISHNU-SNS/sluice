@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/sluice-fullmark-reverse.svg">
+    <img src="assets/brand/sluice-fullmark.svg" alt="Sluice" width="200">
+  </picture>
+</p>
+
 # Security Policy
 
 ## Supported versions

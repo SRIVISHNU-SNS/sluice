@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/sluice-fullmark-reverse.svg">
+    <img src="assets/brand/sluice-fullmark.svg" alt="Sluice" width="200">
+  </picture>
+</p>
+
 # Contributing to Sluice
 
 Thanks for wanting to make Sluice better. This guide covers everything you need
@@ -92,7 +99,8 @@ src/sluice/
 tests/            pytest suite with an in-process fixture website
 docs/             user and contributor documentation
 examples/         runnable, dependency-free examples
-assets/           SVG logo, banner, architecture and terminal artwork
+assets/brand/     logo kit, halftone plate, banner, brand sheet, terminal and architecture
+site/             static landing page: four-colour brand, self-hosted fonts
 ```
 
 ## Testing

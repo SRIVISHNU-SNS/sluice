@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" img="img" aria-label="Sluice">
+  <title>Sluice</title>
+  <rect width="64" height="64" rx="14" fill="#7A1218"/>
+  <g fill="#FBF3E6" transform="translate(7.04 7.43) scale(0.78)"><path d="M8 56 V31 A24 24 0 0 1 56 31 V56 H46 V31 A14 14 0 0 0 18 31 V56 Z"/><rect x="27" y="35" width="10" height="21" rx="5"/><circle cx="32" cy="23.4" r="4.4"/></g>
+</svg>

@@ -1,14 +1,16 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Sluice — local-first web knowledge engine for AI agents" width="100%">
+  <a href="https://github.com/SRIVISHNU-SNS/sluice">
+    <img src="assets/brand/readme-banner.jpg" alt="Sluice — local-first web knowledge engine for AI agents" width="860">
+  </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/SRIVISHNU-SNS/sluice/actions/workflows/ci.yml"><img src="https://github.com/SRIVISHNU-SNS/sluice/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/SRIVISHNU-SNS/sluice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-3776AB.svg" alt="Python 3.11–3.14"></a>
-  <img src="https://img.shields.io/badge/dependencies-zero-brightgreen.svg" alt="Zero dependencies">
-  <a href="docs/mcp.md"><img src="https://img.shields.io/badge/MCP-stdio%20server-2DD4BF.svg" alt="MCP server"></a>
-  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-244%20offline%20%C2%B7%20passing-success.svg" alt="244 tests passing"></a>
+  <a href="https://github.com/SRIVISHNU-SNS/sluice/actions/workflows/ci.yml"><img src="https://github.com/SRIVISHNU-SNS/sluice/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/SRIVISHNU-SNS/sluice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-7A1218?style=flat&amp;labelColor=1B0709" alt="MIT License"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-7A1218?style=flat&amp;labelColor=1B0709" alt="Python 3.11–3.14"></a>
+  <img src="https://img.shields.io/badge/dependencies-zero-7A1218?style=flat&amp;labelColor=1B0709" alt="Zero dependencies">
+  <a href="docs/mcp.md"><img src="https://img.shields.io/badge/MCP-stdio%20server-7A1218?style=flat&amp;labelColor=1B0709" alt="MCP server"></a>
+  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-244%20offline%20%C2%B7%20passing-7A1218?style=flat&amp;labelColor=1B0709" alt="244 tests passing"></a>
 </p>
 
 <p align="center">
@@ -46,7 +48,7 @@ sluice kb index https://example.com/docs && sluice kb search "install"
 ```
 
 <p align="center">
-  <img src="assets/terminal.svg" alt="Sluice terminal demo: scrape, kb index, kb search, mcp" width="88%">
+  <img src="assets/brand/terminal.png" alt="Sluice terminal demo: scrape, kb index, kb search, mcp" width="820">
 </p>
 
 ## Why Sluice?
@@ -291,7 +293,7 @@ is a complete standard-library client you can run offline.
 ## Architecture
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="Sluice architecture: interfaces, engine, core primitives, storage" width="92%">
+  <img src="assets/brand/architecture.png" alt="Sluice architecture: interfaces, engine, core primitives, storage" width="900">
 </p>
 
 Four interfaces — CLI, REST, MCP and Python SDK — all call one `Sluice` client,
@@ -421,8 +423,9 @@ sluice/
 ├── tests/               244 offline tests + local fixture website
 ├── docs/                user and contributor documentation
 ├── examples/            runnable examples, schemas, benchmark
-├── assets/              SVG logo, banner, architecture, terminal, social preview
-├── .github/             CI, release workflow, issue/PR templates, dependabot
+├── assets/brand/        logo kit, halftone plate, banner, brand sheet, terminal, architecture
+├── site/                static landing page: four-colour brand, self-hosted fonts
+├── .github/             CI, release workflow, Pages deploy, issue/PR templates, dependabot
 ├── pyproject.toml       packaging, pytest and ruff configuration
 ├── README.md            you are here
 ├── CONTRIBUTING.md      development workflow and ground rules
@@ -500,6 +503,20 @@ typed readable code, and a test for every behaviour change. Start with
 
 Security issues: please report privately as described in
 [SECURITY.md](SECURITY.md).
+
+## Brand
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/sluice-fullmark-reverse.svg">
+    <img src="assets/brand/sluice-fullmark.svg" alt="Sluice" width="240">
+  </picture>
+</p>
+
+One arch, one dropping stream, one halftone dot: the colonnade of the supplied
+plate, filtered into clean local knowledge. Logo files, the four-colour
+palette, type licences and usage rules live in
+[`assets/brand/`](assets/brand/README.md).
 
 ## License
 

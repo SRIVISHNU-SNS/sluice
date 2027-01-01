@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/brand/sluice-fullmark-reverse.svg">
+    <img src="../assets/brand/sluice-fullmark.svg" alt="Sluice" width="190">
+  </picture>
+</p>
+
 # Roadmap
 
 Sluice 0.1.0 is the first public release. This page describes where the project

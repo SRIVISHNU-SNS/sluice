@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/brand/sluice-fullmark-reverse.svg">
+    <img src="../assets/brand/sluice-fullmark.svg" alt="Sluice" width="190">
+  </picture>
+</p>
+
 # Quickstart
 
 Get from zero to clean, searchable web knowledge in about two minutes. Sluice has

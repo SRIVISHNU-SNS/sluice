@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/brand/sluice-fullmark-reverse.svg">
+    <img src="../assets/brand/sluice-fullmark.svg" alt="Sluice" width="190">
+  </picture>
+</p>
+
 # Python API
 
 Sluice's public API is one class — `Sluice` — plus typed data models, an
