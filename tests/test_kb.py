@@ -30,14 +30,14 @@ def test_index_markdown_chunks_and_counts(app) -> None:
         app.storage,
         url="https://example.com/guide",
         title="Guide",
-        markdown="# Guide\n\nIntro text.\n\n## Install\n\nRun `pip install sluice` to get started with scraping.\n",
+        markdown="# Guide\n\nIntro text.\n\n## Install\n\nRun `pip install sluice-web` to get started with scraping.\n",
         max_chars=120,
         overlap=10,
     )
     assert result.url == "https://example.com/guide"
     assert result.document_id == document_id_for("https://example.com/guide")
     assert result.chunks == 2
-    assert result.chars == len("Intro text.") + len("Run `pip install sluice` to get started with scraping.")
+    assert result.chars == len("Intro text.") + len("Run `pip install sluice-web` to get started with scraping.")
     stats = app.storage.kb_stats()
     assert stats["documents"] == 1 and stats["chunks"] == 2
 
@@ -73,7 +73,7 @@ def test_search_kb_ranking_filters_and_limits(clean_site, app) -> None:
     assert hits[0].title == "Installation — Docs"
     assert hits[0].heading_path == ["Installation"]
     assert hits[0].score > 0
-    assert "pip install sluice" in hits[0].text
+    assert "pip install sluice-web" in hits[0].text
     assert hits[0].to_dict()["score"] == round(hits[0].score, 4)
     assert {"chunk_id", "url", "title", "heading", "heading_path", "chunk_index", "text", "snippet", "score"} <= set(
         hits[0].to_dict()

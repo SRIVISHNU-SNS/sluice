@@ -114,7 +114,7 @@ DOCS_INSTALL_HTML = """<!doctype html>
 <nav><a href="/">Home</a> <a href="/docs/">Docs</a></nav>
 <main>
 <h1>Installation</h1>
-<p>Install Sluice with zero dependencies: <code>pip install sluice</code> and start scraping pages today.</p>
+<p>Install Sluice with zero dependencies: <code>pip install sluice-web</code> and start scraping pages today.</p>
 <h2>Requirements</h2>
 <p>You need Python 3.11 or newer. Then read the <a href="/docs/usage">usage guide</a>.</p>
 </main>

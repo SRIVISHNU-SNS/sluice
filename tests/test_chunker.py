@@ -39,7 +39,7 @@ def test_sections_ignore_headings_before_any_content_and_empty_docs() -> None:
 
 
 def test_chunk_markdown_carries_context_and_deterministic_ids() -> None:
-    markdown = "# Guide\n\nIntro.\n\n## Install\n\nRun pip install sluice now.\n"
+    markdown = "# Guide\n\nIntro.\n\n## Install\n\nRun pip install sluice-web now.\n"
     chunks = chunk_markdown(markdown, url="https://example.com/guide", title="Guide", max_chars=100, overlap=10)
     assert len(chunks) == 2
     first, second = chunks
@@ -47,7 +47,7 @@ def test_chunk_markdown_carries_context_and_deterministic_ids() -> None:
     assert first.heading_path == ["Guide"] and second.heading_path == ["Guide", "Install"]
     assert second.heading == "Install"
     assert all(chunk.url == "https://example.com/guide" and chunk.title == "Guide" for chunk in chunks)
-    assert first.text == "Intro." and second.text == "Run pip install sluice now."
+    assert first.text == "Intro." and second.text == "Run pip install sluice-web now."
     again = chunk_markdown(markdown, url="https://example.com/guide", title="Guide", max_chars=100, overlap=10)
     assert [c.id for c in chunks] == [c.id for c in again]
     assert all(len(chunk.id) == 16 and chunk.chars == len(chunk.text) for chunk in chunks)

@@ -209,7 +209,7 @@ def test_tool_kb_and_resources(clean_site, app) -> None:
         {"jsonrpc": "2.0", "id": 21, "method": "resources/read", "params": {"uri": resource["uri"]}}
     )["result"]["contents"][0]
     assert read["uri"] == resource["uri"] and read["mimeType"] == "text/markdown"
-    assert "# Installation" in read["text"] and "pip install sluice" in read["text"]
+    assert "# Installation" in read["text"] and "pip install sluice-web" in read["text"]
     bad_uri = server.handle(
         {"jsonrpc": "2.0", "id": 22, "method": "resources/read", "params": {"uri": "https://example.com/"}}
     )
