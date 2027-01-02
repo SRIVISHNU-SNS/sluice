@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,18 @@ import pytest
 from sluice.cli import UsageError, _build_parser, _load_schema, _slugify, main
 from sluice.search import SearchClient
 from sluice.version import __version__
+
+
+def _install_fake_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "cli_fake_browser.py"
+    script.write_text(
+        "print('<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<title>Rendered CLI</title></head><body><main><h1>Rendered CLI</h1>"
+        "<p>This rendered page contains plenty of useful words and content for the "
+        "command line escalation test.</p></main></body></html>')",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SLUICE_BROWSER_COMMAND", f'"{sys.executable}" "{script}" {{url}}')
 
 
 @pytest.fixture()
@@ -393,6 +406,189 @@ def test_slugify_and_cache_expired_clear(clean_site, cli_home: Path, capsys) -> 
     assert _slugify("https://example.com/docs/install") == "docs-install"
     assert _slugify("https://example.com/a?b=c&d=e") == "a-b-c-d-e"
     assert len(_slugify("https://example.com/" + "x" * 200)) <= 80
+
+
+def test_cli_scrape_escalation_flags_and_transparency(
+    clean_site, cli_home: Path, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_browser(tmp_path, monkeypatch)
+    js_url = clean_site.url("/js-shell")
+    code, out, err = _run(
+        capsys,
+        ["scrape", js_url, "--home", str(cli_home), "--no-cache", "--json"],
+    )
+    assert code == 0
+    payload = json.loads(out)
+    info = payload["data"]["escalation"]
+    assert info["tier"] == "browser" and info["escalated"] is True
+    assert "empty_app_root" in info["signals"]
+    assert "escalation: tier=browser reason=signals detected" in err
+    assert payload["data"]["markdown"].startswith("# Rendered CLI")
+
+    code, out, err = _run(
+        capsys,
+        ["scrape", clean_site.url("/article"), "--home", str(cli_home), "--no-cache", "--escalate", "never", "--json"],
+    )
+    assert code == 0 and err == ""
+    assert json.loads(out)["data"]["escalation"]["mode"] == "never"
+    assert json.loads(out)["data"]["escalation"]["tier"] == "fast"
+
+    code, out, err = _run(
+        capsys,
+        [
+            "scrape",
+            clean_site.url("/article"),
+            "--home",
+            str(cli_home),
+            "--no-cache",
+            "--escalate",
+            "browser",
+            "--max-escalations",
+            "1",
+            "--quiet",
+            "--json",
+        ],
+    )
+    assert code == 0 and err == ""
+    forced = json.loads(out)["data"]["escalation"]
+    assert forced["tier"] == "browser" and forced["reason"] == "forced browser rendering"
+    assert forced["budget"] == {"limit": 1, "used": 1, "remaining": 0}
+
+    code, _, err = _run(
+        capsys,
+        [
+            "scrape",
+            clean_site.url("/article"),
+            "--home",
+            str(cli_home),
+            "--no-cache",
+            "--max-escalations",
+            "-1",
+        ],
+    )
+    assert code == 2 and "--max-escalations" in err
+
+
+def test_cli_crawl_extract_search_batch_kb_escalation(
+    clean_site, cli_home: Path, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_browser(tmp_path, monkeypatch)
+    home = str(cli_home)
+    js_url = clean_site.url("/js-shell")
+
+    code, out, err = _run(
+        capsys,
+        [
+            "crawl",
+            js_url,
+            "--home",
+            home,
+            "--no-cache",
+            "--max-depth",
+            "0",
+            "--max-pages",
+            "1",
+            "--concurrency",
+            "1",
+            "--escalate",
+            "browser",
+            "--max-escalations",
+            "1",
+            "--quiet",
+            "--json",
+        ],
+    )
+    assert code == 0 and err == ""
+    crawl_payload = json.loads(out)
+    assert crawl_payload["escalation"]["budget"] == {"limit": 1, "used": 1, "remaining": 0}
+    assert crawl_payload["escalation"]["tiers"] == {"browser": 1}
+    assert crawl_payload["data"][0]["escalation"]["tier"] == "browser"
+
+    code, out, _ = _run(
+        capsys,
+        [
+            "extract",
+            js_url,
+            "--home",
+            home,
+            "--no-cache",
+            "--schema",
+            '{"title": "h1"}',
+            "--escalate",
+            "browser",
+        ],
+    )
+    assert code == 0
+    extracted = json.loads(out)
+    assert extracted["data"]["title"] == "Rendered CLI"
+    assert extracted["escalation"]["tier"] == "browser"
+
+    def fake_ddg(self, query, limit):
+        return [{"title": "Shell", "url": js_url, "snippet": "One"}][:limit]
+
+    monkeypatch.setattr(SearchClient, "_search_ddg", fake_ddg)
+    code, out, _ = _run(
+        capsys,
+        [
+            "search",
+            "sluice",
+            "--home",
+            home,
+            "--no-cache",
+            "--scrape",
+            "--limit",
+            "1",
+            "--escalate",
+            "browser",
+            "--max-escalations",
+            "1",
+        ],
+    )
+    assert code == 0
+    search_payload = json.loads(out)
+    assert search_payload["data"][0]["escalation"]["tier"] == "browser"
+    assert search_payload["data"][0]["markdown"].startswith("# Rendered CLI")
+
+    code, out, _ = _run(
+        capsys,
+        [
+            "batch",
+            js_url,
+            "--home",
+            home,
+            "--no-cache",
+            "--concurrency",
+            "1",
+            "--escalate",
+            "browser",
+            "--max-escalations",
+            "1",
+        ],
+    )
+    assert code == 0
+    batch_payload = json.loads(out)
+    assert batch_payload["escalation"]["escalated"] == 1
+    assert batch_payload["results"][0]["data"]["escalation"]["tier"] == "browser"
+
+    code, out, _ = _run(
+        capsys,
+        [
+            "kb",
+            "index",
+            js_url,
+            "--home",
+            home,
+            "--no-cache",
+            "--escalate",
+            "browser",
+            "--max-escalations",
+            "1",
+            "--json",
+        ],
+    )
+    assert code == 0
+    indexed = json.loads(out)
+    assert indexed["success"] is True and indexed["indexed"][0]["chunks"] >= 1
 
 
 def test_interrupted_exit_code(clean_site, cli_home: Path, capsys, monkeypatch: pytest.MonkeyPatch) -> None:

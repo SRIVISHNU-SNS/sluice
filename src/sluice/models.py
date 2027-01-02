@@ -86,6 +86,27 @@ class Chunk:
 
 
 @dataclass
+class EscalationInfo:
+    """How a document was produced: fast path or an escalated renderer."""
+
+    mode: str = "auto"
+    tier: str = "fast"
+    escalated: bool = False
+    reason: str = ""
+    signals: list[str] = field(default_factory=list)
+    tried: list[str] = field(default_factory=list)
+    memory: str = "off"
+    budget: dict[str, Any] = field(default_factory=lambda: {"limit": 0, "used": 0, "remaining": 0})
+    errors: list[str] = field(default_factory=list)
+    elapsed_ms: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = _clean(self)
+        payload["elapsed_ms"] = round(float(self.elapsed_ms), 2)
+        return payload
+
+
+@dataclass
 class Document:
     url: str
     final_url: str
@@ -95,6 +116,7 @@ class Document:
     links: list[Link] = field(default_factory=list)
     raw_html: str | None = None
     chunks: list[Chunk] | None = None
+    escalation: EscalationInfo = field(default_factory=EscalationInfo)
 
     def to_dict(self, *, include_html: bool = False, include_chunks: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -102,6 +124,7 @@ class Document:
             "text": self.text,
             "links": [link.to_dict() for link in self.links],
             "metadata": self.metadata.to_dict(),
+            "escalation": self.escalation.to_dict(),
         }
         if include_html and self.raw_html is not None:
             payload["html"] = self.raw_html
@@ -148,6 +171,7 @@ class CrawlResult:
     duration_ms: float = 0.0
     config: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
+    escalation: dict[str, Any] | None = None
 
     @property
     def total(self) -> int:
@@ -180,6 +204,8 @@ class CrawlResult:
             payload["data"] = [
                 page.to_dict(include_html=include_html, include_chunks=include_chunks) for page in self.pages
             ]
+        if self.escalation is not None:
+            payload["escalation"] = self.escalation
         return payload
 
 
@@ -204,6 +230,7 @@ class SearchResult:
     snippet: str = ""
     markdown: str | None = None
     metadata: Metadata | None = None
+    escalation: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -216,6 +243,8 @@ class SearchResult:
             payload["markdown"] = self.markdown
         if self.metadata is not None:
             payload["metadata"] = self.metadata.to_dict()
+        if self.escalation is not None:
+            payload["escalation"] = self.escalation
         return payload
 
 
@@ -266,6 +295,7 @@ class BatchResult:
     results: list[Document | None] = field(default_factory=list)
     errors: list[CrawlError] = field(default_factory=list)
     duration_ms: float = 0.0
+    escalation: dict[str, Any] | None = None
 
     @property
     def total(self) -> int:
@@ -282,13 +312,17 @@ class BatchResult:
     def to_dict(self, *, include_html: bool = False) -> dict[str, Any]:
         items: list[dict[str, Any]] = []
         for doc in self.results:
-            items.append({"success": True, "data": doc.to_dict(include_html=include_html)})
+            if doc is not None:
+                items.append({"success": True, "data": doc.to_dict(include_html=include_html)})
         for err in self.errors:
             items.append({"success": False, "error": err.to_dict()})
-        return {
+        payload: dict[str, Any] = {
             "total": self.total,
             "completed": self.completed,
             "failed": self.failed,
             "duration_ms": round(self.duration_ms, 2),
             "results": items,
         }
+        if self.escalation is not None:
+            payload["escalation"] = self.escalation
+        return payload

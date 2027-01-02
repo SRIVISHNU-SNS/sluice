@@ -72,6 +72,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     text,
     tokenize = 'porter unicode61'
 );
+
+CREATE TABLE IF NOT EXISTS escalation_memory (
+    key TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    section TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    hits INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -194,6 +204,83 @@ class Storage:
                 cursor = self._conn.execute("DELETE FROM http_cache WHERE expires_at <= ?", (now,))
             else:
                 cursor = self._conn.execute("DELETE FROM http_cache")
+            self._conn.commit()
+            return cursor.rowcount
+
+    # ------------------------------------------------------------------
+    # Escalation site memory
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _memory_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        return {
+            "key": row["key"],
+            "host": row["host"],
+            "section": row["section"],
+            "tier": row["tier"],
+            "reason": row["reason"],
+            "hits": int(row["hits"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def memory_get(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM escalation_memory WHERE key = ?", (key,)
+            ).fetchone()
+            return self._memory_row(row)
+
+    def memory_put(
+        self,
+        key: str,
+        *,
+        host: str = "",
+        section: str = "/",
+        tier: str = "browser",
+        reason: str = "",
+        updated_at: float | None = None,
+    ) -> None:
+        updated_at = time.time() if updated_at is None else updated_at
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO escalation_memory (key, host, section, tier, reason, hits, updated_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    host = excluded.host,
+                    section = excluded.section,
+                    tier = excluded.tier,
+                    reason = excluded.reason,
+                    updated_at = excluded.updated_at
+                """,
+                (key, host, section, tier, reason, updated_at),
+            )
+            self._conn.commit()
+
+    def memory_record_hit(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE escalation_memory SET hits = hits + 1 WHERE key = ?", (key,)
+            )
+            self._conn.commit()
+
+    def memory_delete(self, key: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM escalation_memory WHERE key = ?", (key,))
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def memory_list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM escalation_memory ORDER BY updated_at DESC"
+            ).fetchall()
+            return [row for item in rows if (row := self._memory_row(item)) is not None]
+
+    def memory_clear(self) -> int:
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM escalation_memory")
             self._conn.commit()
             return cursor.rowcount
 

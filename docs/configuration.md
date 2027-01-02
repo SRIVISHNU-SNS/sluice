@@ -69,13 +69,27 @@ engine = "ddg"          # "ddg" or "brave"
 host = "127.0.0.1"
 port = 8765
 # api_key = "..."       # prefer SLUICE_API_KEY
+
+[escalation]
+mode = "auto"           # auto | never | browser | cloud
+max_escalations = 10    # renderer calls allowed per run
+memory = true           # remember domains/sections that needed JS
+memory_ttl = 86400.0    # seconds before a remembered site is rechecked
+# browser_command = "msedge"   # custom command; null auto-detects Chromium/Chrome/Edge
+browser_timeout = 30.0
+browser_wait_ms = 2000
+# cloud_endpoint = "https://render.example/v1/scrape"  # Firecrawl-compatible
+# cloud_api_key = "..."                                # prefer SLUICE_CLOUD_API_KEY
+cloud_timeout = 60.0
 ```
 
 Unknown keys are ignored. Invalid values — a non-boolean for
-`respect_robots`, a non-numeric timeout, `timeout <= 0`, `retries < 0`, or a
-port outside 1–65535 — raise `ConfigError` (exit code 1 in the CLI, with code
-`config_error`). A malformed TOML file also raises `ConfigError` naming the
-file and parse error.
+`respect_robots`, a non-numeric timeout, `timeout <= 0`, `retries < 0`, a port
+outside 1–65535, an unknown escalation mode, `max_escalations < 0`,
+`memory_ttl < 0`, non-positive browser/cloud timeouts, negative
+`browser_wait_ms`, or a `cloud_endpoint` that is not `http://`/`https://` — raise
+`ConfigError` (exit code 1 in the CLI, with code `config_error`). A malformed
+TOML file also raises `ConfigError` naming the file and parse error.
 
 ## Settings reference
 
@@ -117,8 +131,85 @@ Environment variables take precedence over TOML; in particular
 | `port` | `SLUICE_SERVER_PORT` | `8765` |
 | `api_key` | `SLUICE_API_KEY` | none (no auth) |
 
+### `[escalation]`
+
+| Key | Env var | Default | Meaning |
+| --- | --- | --- | --- |
+| `mode` | `SLUICE_ESCALATION_MODE` | `auto` | `auto`, `never`, `browser` or `cloud` |
+| `max_escalations` | `SLUICE_MAX_ESCALATIONS` | `10` | Maximum renderer attempts per scrape or shared run budget (crawl, batch, search); `0` disables attempts |
+| `memory` | `SLUICE_ESCALATION_MEMORY` | `true` | Remember host/section pairs that needed rendering so repeat scrapes skip the fast path |
+| `memory_ttl` | `SLUICE_ESCALATION_MEMORY_TTL` | `86400.0` | Seconds before a fresh memory entry becomes stale and is rechecked; `0` means entries are always stale |
+| `browser_command` | `SLUICE_BROWSER_COMMAND` | none (auto-detect) | Custom local browser command. `null`/unset auto-detects `msedge`/`microsoft-edge`/`google-chrome`/`chrome`/`chromium` plus common install paths; empty string disables the local browser |
+| `browser_timeout` | `SLUICE_BROWSER_TIMEOUT` | `30.0` | Seconds to wait for one local browser process |
+| `browser_wait_ms` | `SLUICE_BROWSER_WAIT_MS` | `2000` | Virtual time budget passed to the headless browser (`--virtual-time-budget`) |
+| `cloud_endpoint` | `SLUICE_CLOUD_ENDPOINT` | none | Firecrawl-compatible render endpoint; cloud tier is unavailable until set |
+| `cloud_api_key` | `SLUICE_CLOUD_API_KEY` | none | Optional bearer token sent to `cloud_endpoint` (masked in `config show`) |
+| `cloud_timeout` | `SLUICE_CLOUD_TIMEOUT` | `60.0` | Seconds to wait for one cloud renderer request |
+
 Boolean env values accept `1/true/yes/on` and `0/false/no/off`
 (case-insensitive); anything else is a `ConfigError`.
+
+## Adaptive escalation
+
+Sluice's default path is the pure-stdlib HTML pipeline. In `auto` mode it
+returns the fast result immediately for complete pages; no browser or cloud
+call happens. After parsing an HTML page, it checks for unfinished-page signals
+in a stable order:
+
+1. `challenge` — bot-challenge markers such as "Just a moment", "Checking your
+   browser", Cloudflare challenge/widget markers or DDoS-Guard.
+2. `empty_app_root` — an element with id `root`, `__next`, `__nuxt` or `app`
+   that has no text and no media inside it.
+3. `noscript_wall` — a `<noscript>` block containing a JavaScript/cookies/browser
+   message (or long fallback text).
+4. `low_text` — fewer than 10 words or fewer than 80 characters of visible text
+   **and** a script/SPA marker (`<script>`, `__next`, `__nuxt`, `data-reactroot`,
+   `ng-app`, or a `root`/`app` id). Tiny plain pages without script markers are
+   considered complete and stay on the fast path.
+
+When signals are present, Sluice tries tiers in order:
+
+- **browser** — a locally installed headless Chromium-based browser. With no
+  `browser_command`, Sluice auto-detects one; command-line flags
+  (`--headless=new`, `--disable-gpu`, `--dump-dom`, a temporary profile and
+  `--virtual-time-budget=<browser_wait_ms>`) are appended and the rendered DOM is
+  read from stdout. A custom command containing `{url}` is used as a literal
+  template instead.
+- **cloud** — an optional Firecrawl-compatible endpoint. Sluice sends
+  `POST <cloud_endpoint>` with JSON `{"url": "...", "formats": ["markdown",
+  "html"]}` and an `Authorization: Bearer <cloud_api_key>` header when a key is
+  set. It accepts `{success, data: {markdown, html, metadata}}` (or top-level
+  markdown/html) and uses `data.metadata.url`/`sourceURL` when present.
+
+Rendered HTML is checked again for the same signals; if it still looks
+incomplete, Sluice records the error and falls through to the next tier. If no
+tier improves the page, `auto` returns the original fast-path document and
+reports why in `escalation`. Forced `browser`/`cloud` modes do not fall back: a
+failure raises `escalation_error` or `escalation_unavailable`.
+
+- **`auto`** (default) — detect signals, use site memory, escalate only when needed.
+- **`never`** — skip detection and renderers entirely; always fast path.
+- **`browser`** — force local browser rendering for every page; respects the budget.
+- **`cloud`** — force cloud rendering for every page; respects the budget.
+
+**Site memory.** Successful renders are remembered in the
+`escalation_memory` table keyed by host and path section (the first path
+segment, e.g. `example.com|/app/`, or `/` for root-level pages). Fresh entries
+skip the fast path and call the remembered renderer directly. After
+`memory_ttl` seconds the entry becomes stale: the next scrape rechecks the fast
+path, and a clean fast result clears the memory row while a still-unfinished
+page refreshes it. `memory = false` disables storage and lookups. Inspect and
+clear memory from Python with `app.escalation_memory()` and
+`app.clear_escalation_memory()`.
+
+**Budgets and transparency.** `max_escalations` caps renderer calls. A single
+scrape has its own budget; `crawl`, `batch` and `search --scrape` share one
+thread-safe budget across all documents in the run. Each `Document` always
+carries `escalation` (`mode`, `tier`, `escalated`, `reason`, `signals`, `tried`,
+`memory`, `budget`, `errors`, `elapsed_ms`), and crawl/batch results add a
+compact top-level summary (`escalated`, `tiers`, `memory_hits`, `signals`,
+`budget`). Privacy: the fast path stays local; only when cloud escalation is
+triggered does the target URL leave the machine.
 
 ## CLI flags
 
@@ -143,8 +234,9 @@ sluice --json kb search "installation"
 | `--json` | Machine-readable output |
 
 Command-specific flags (`--api-key` on `serve`, `--llm-key` / `--llm-base-url` /
-`--model` on `extract`, `--engine` on `search`) override the matching config
-value for that invocation only.
+`--model` on `extract`, `--engine` on `search`, and `--escalate` /
+`--max-escalations` on `scrape`, `crawl`, `extract`, `search`, `batch` and
+`kb index`) override the matching config value for that invocation only.
 
 ## Python constructor overrides
 
@@ -175,7 +267,7 @@ process environment, which makes tests and embedded pipelines deterministic.
 
 ```text
 ~/.sluice/
-└── sluice.db      SQLite database (WAL mode): HTTP cache, crawl jobs, KB
+└── sluice.db      SQLite database (WAL mode): HTTP cache, crawl jobs, KB, escalation memory
 ```
 
 | Table | Purpose |
@@ -185,6 +277,7 @@ process environment, which makes tests and embedded pipelines deterministic.
 | `documents` | Knowledge-base documents (URL, title, Markdown, content hash) |
 | `chunks` | Chunk rows with heading paths |
 | `chunks_fts` | FTS5 virtual table indexing `url`, `title`, `heading`, `text` |
+| `escalation_memory` | Per host/section renderer memory: key, host, section, tier, reason, hit count and `updated_at` |
 
 The database uses `PRAGMA journal_mode=WAL`, `foreign_keys=ON` and
 `busy_timeout=5000`. A `-wal` and `-shm` sibling file appear while a process is
@@ -238,7 +331,10 @@ SLUICE_RETRIES         SLUICE_USER_AGENT      SLUICE_CACHE_TTL
 SLUICE_RESPECT_ROBOTS  SLUICE_SEARCH_ENGINE   SLUICE_BRAVE_API_KEY
 SLUICE_LLM_API_KEY     SLUICE_LLM_BASE_URL    SLUICE_LLM_MODEL
 OPENAI_API_KEY         SLUICE_SERVER_HOST     SLUICE_SERVER_PORT
-SLUICE_API_KEY
+SLUICE_API_KEY         SLUICE_ESCALATION_MODE SLUICE_MAX_ESCALATIONS
+SLUICE_ESCALATION_MEMORY SLUICE_ESCALATION_MEMORY_TTL
+SLUICE_BROWSER_COMMAND SLUICE_BROWSER_TIMEOUT SLUICE_BROWSER_WAIT_MS
+SLUICE_CLOUD_ENDPOINT  SLUICE_CLOUD_API_KEY   SLUICE_CLOUD_TIMEOUT
 ```
 
 ## Precedence examples
@@ -249,3 +345,6 @@ SLUICE_API_KEY
   `SLUICE_HOME` or `--home` is set.
 - `SLUICE_LLM_API_KEY` unset, `[llm] api_key` unset, `OPENAI_API_KEY` set →
   `OPENAI_API_KEY` is used.
+- `[escalation] mode = "never"` with `--escalate auto` → `auto` for that call.
+- `SLUICE_BROWSER_COMMAND=""` overrides a configured browser command and forces
+  the local browser tier to be unavailable for that process.

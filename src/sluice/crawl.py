@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .errors import InvalidURLError, RobotDisallowedError, SluiceError
+from .escalation import normalize_mode, summarize_escalations
 from .models import CrawlError, CrawlPage, CrawlResult
 from .robots import RobotsCache
 from .scrape import Scraper, iso_timestamp
@@ -40,6 +41,8 @@ class CrawlOptions:
     cache: bool = True
     cache_ttl: float = 3600.0
     include_html: bool = False
+    escalate: str | None = None
+    max_escalations: int | None = None
 
     def __post_init__(self) -> None:
         if self.max_pages < 1:
@@ -48,6 +51,14 @@ class CrawlOptions:
             raise ValueError("max_depth must be zero or greater")
         if self.concurrency < 1:
             raise ValueError("concurrency must be at least 1")
+        if self.escalate is not None:
+            self.escalate = normalize_mode(self.escalate)
+        if self.max_escalations is not None and (
+            isinstance(self.max_escalations, bool)
+            or not isinstance(self.max_escalations, int)
+            or self.max_escalations < 0
+        ):
+            raise ValueError("max_escalations must be zero or greater")
 
     def summary(self) -> dict[str, Any]:
         data = asdict(self)
@@ -120,6 +131,7 @@ def crawl_site(
 
     started_at = iso_timestamp()
     started = time.monotonic()
+    budget = scraper.escalation.make_budget(options.max_escalations)
     result = CrawlResult(
         id=job_id or uuid.uuid4().hex,
         status="running",
@@ -145,6 +157,8 @@ def crawl_site(
             use_cache=options.cache,
             cache_ttl=options.cache_ttl,
             limiter_delay=delay_for(url),
+            escalate=options.escalate,
+            budget=budget,
         )
 
     pending: dict[Future, tuple[str, int]] = {}
@@ -212,6 +226,9 @@ def crawl_site(
 
     result.pages.sort(key=lambda page: seen.get(page.url, 10**9))
     result.errors.sort(key=lambda error: seen.get(error.url, 10**9))
+    result.escalation = summarize_escalations(
+        [page.document for page in result.pages], budget
+    )
     result.status = "cancelled" if cancelled else "completed"
     result.duration_ms = (time.monotonic() - started) * 1000.0
     return result

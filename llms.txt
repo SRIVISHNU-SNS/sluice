@@ -1,12 +1,13 @@
 # Sluice
 
-> Sluice is a local-first, zero-dependency web knowledge engine for AI agents written in pure Python (≥ 3.11, standard library only). It turns web pages into clean Markdown, crawls sites politely, maps URLs, extracts structured data, searches the web, serves a local BM25 knowledge base over SQLite FTS5, and exposes everything through a CLI, REST API, MCP stdio server and typed Python SDK.
+> Sluice is a local-first, zero-dependency web knowledge engine for AI agents written in pure Python (≥ 3.11, standard library only). It turns web pages into clean Markdown, crawls sites politely, maps URLs, extracts structured data, searches the web, serves a local BM25 knowledge base over SQLite FTS5, optionally escalates JavaScript-heavy pages to a local headless browser or configured cloud renderer, and exposes everything through a CLI, REST API, MCP stdio server and typed Python SDK.
 
-Sluice is useful when an agent or developer needs web content as clean, deterministic context — without API keys for the default paths, without third-party packages, and without sending data to a hosted scraping service. Every cached response, crawl job, indexed chunk and search lives in one local SQLite file (`~/.sluice/sluice.db`).
+Sluice is useful when an agent or developer needs web content as clean, deterministic context — without API keys for the default paths, without third-party packages, and without sending data to a hosted scraping service. Every cached response, crawl job, indexed chunk, search and escalation site-memory entry lives in one local SQLite file (`~/.sluice/sluice.db`).
 
 ## Core capabilities
 
 - **Scrape**: URL → Markdown (main-content extraction, frontmatter), text, links, metadata (Open Graph, Twitter, JSON-LD), chunks, optional raw HTML.
+- **Adaptive escalation**: stdlib fast path first; unfinished pages (`challenge`, `empty_app_root`, `noscript_wall`, `low_text`) can escalate to a locally installed headless Chromium-based browser and then an optional Firecrawl-compatible cloud renderer. Modes `auto|never|browser|cloud`, per-run budgets (`max_escalations`), per-host/section site memory with TTL rechecks, and always-present `escalation` info on documents.
 - **Crawl**: breadth-first, concurrent, robots-aware, depth/page limits, regex include/exclude, sitemaps, progress events, cancellation, persistent jobs.
 - **Map**: sitemap + link-graph URL discovery with optional deep crawl and search filtering.
 - **Extract**: keyless CSS/JSON-LD rule schemas, or optional OpenAI-compatible LLM mode.
@@ -19,6 +20,7 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 
 - Install from source: `pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"` (or `pipx install ...`), or `pip install -e .` in a clone.
 - Scrape: `sluice scrape https://example.com --json`
+- Scrape with escalation control: `sluice scrape https://example.com/app --escalate auto|never|browser|cloud --max-escalations 2`
 - Scrape to a file: `sluice scrape https://example.com -o page.md --frontmatter`
 - Crawl: `sluice crawl https://docs.example.com --max-pages 25 --output ./site`
 - Map: `sluice map https://example.com --limit 500`
@@ -51,10 +53,13 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 - `SLUICE_LLM_API_KEY`, `SLUICE_LLM_BASE_URL`, `SLUICE_LLM_MODEL` — LLM extraction (OpenAI-compatible; `OPENAI_API_KEY` also accepted)
 - `SLUICE_BRAVE_API_KEY` — Brave Search engine
 - `SLUICE_API_KEY` — bearer auth for `sluice serve`
+- `SLUICE_ESCALATION_MODE` (`auto` default), `SLUICE_MAX_ESCALATIONS` (`10` default), `SLUICE_ESCALATION_MEMORY`, `SLUICE_ESCALATION_MEMORY_TTL` — adaptive escalation behaviour and site memory
+- `SLUICE_BROWSER_COMMAND`, `SLUICE_BROWSER_TIMEOUT`, `SLUICE_BROWSER_WAIT_MS` — local headless browser tier (`browser_command` auto-detects Chromium/Chrome/Edge when unset; empty disables it)
+- `SLUICE_CLOUD_ENDPOINT`, `SLUICE_CLOUD_API_KEY`, `SLUICE_CLOUD_TIMEOUT` — optional Firecrawl-compatible cloud renderer (cloud tier stays disabled until an endpoint is set)
 - `SLUICE_TIMEOUT`, `SLUICE_RETRIES`, `SLUICE_USER_AGENT`, `SLUICE_CACHE_TTL`, `SLUICE_RESPECT_ROBOTS`, `SLUICE_SEARCH_ENGINE`, `SLUICE_SERVER_HOST`, `SLUICE_SERVER_PORT`
 
 ## Limitations
 
-- No JavaScript execution: pages that render content client-side are seen as their initial HTML.
+- No bundled browser or runtime dependency: the default fast path never executes JavaScript. Adaptive escalation can invoke a locally installed Chromium-based browser or a configured Firecrawl-compatible cloud endpoint when a page looks unfinished; neither is required, and `--escalate never` / `max_escalations: 0` keeps Sluice strictly stdlib-fast. CAPTCHAs and anti-bot walls may still block both tiers.
 - Single-machine, single-process SQLite storage — built for developer machines and small services, not distributed crawling at web scale.
 - Rule-based extraction depends on page structure; use LLM mode or a schema tuned to the site when structure varies.

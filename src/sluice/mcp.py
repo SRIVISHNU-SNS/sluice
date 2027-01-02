@@ -44,6 +44,12 @@ TOOLS: list[dict[str, Any]] = [
                 "respect_robots": {"type": "boolean", "default": False},
                 "frontmatter": {"type": "boolean", "default": True, "description": "Prepend YAML frontmatter in markdown format"},
                 "cache": {"type": "boolean", "description": "Override the HTTP cache for this request"},
+                "escalate": {
+                    "type": "string",
+                    "enum": ["auto", "never", "browser", "cloud"],
+                    "description": "Adaptive escalation mode (default auto)",
+                },
+                "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
             },
             "required": ["url"],
         },
@@ -65,6 +71,12 @@ TOOLS: list[dict[str, Any]] = [
                 "exclude_paths": {"type": "array", "items": {"type": "string"}},
                 "include_markdown": {"type": "boolean", "default": True},
                 "index": {"type": "boolean", "default": False, "description": "Index crawled pages into the local knowledge base"},
+                "escalate": {
+                    "type": "string",
+                    "enum": ["auto", "never", "browser", "cloud"],
+                    "description": "Adaptive escalation mode (default auto)",
+                },
+                "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
             },
             "required": ["url"],
         },
@@ -102,6 +114,12 @@ TOOLS: list[dict[str, Any]] = [
                 "only_main": {"type": "boolean", "default": True},
                 "respect_robots": {"type": "boolean", "default": False},
                 "model": {"type": "string"},
+                "escalate": {
+                    "type": "string",
+                    "enum": ["auto", "never", "browser", "cloud"],
+                    "description": "Adaptive escalation mode (default auto)",
+                },
+                "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
             },
             "required": ["url", "schema"],
         },
@@ -116,6 +134,12 @@ TOOLS: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "default": 5, "minimum": 1, "maximum": 20},
                 "engine": {"type": "string", "enum": ["ddg", "brave"]},
                 "scrape": {"type": "boolean", "default": False},
+                "escalate": {
+                    "type": "string",
+                    "enum": ["auto", "never", "browser", "cloud"],
+                    "description": "Adaptive escalation mode when scraping results",
+                },
+                "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
             },
             "required": ["query"],
         },
@@ -129,6 +153,12 @@ TOOLS: list[dict[str, Any]] = [
                 "url": {"type": "string"},
                 "only_main": {"type": "boolean", "default": True},
                 "respect_robots": {"type": "boolean", "default": False},
+                "escalate": {
+                    "type": "string",
+                    "enum": ["auto", "never", "browser", "cloud"],
+                    "description": "Adaptive escalation mode (default auto)",
+                },
+                "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
             },
             "required": ["url"],
         },
@@ -181,6 +211,24 @@ def _opt_str_list(args: dict[str, Any], name: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ValueError(f"Argument {name} must be a list of strings")
     return list(value)
+
+
+def _opt_escalate(args: dict[str, Any]) -> str | None:
+    value = args.get("escalate")
+    if value is None:
+        return None
+    if not isinstance(value, str) or value.strip().lower() not in ("auto", "never", "browser", "cloud"):
+        raise ValueError("Argument escalate must be one of: auto, never, browser, cloud")
+    return value.strip().lower()
+
+
+def _opt_max_escalations(args: dict[str, Any]) -> int | None:
+    value = args.get("max_escalations")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("Argument max_escalations must be an integer of at least 0")
+    return value
 
 
 def _dumps(value: Any) -> str:
@@ -345,6 +393,8 @@ class MCPServer:
             only_main=_opt_bool(args, "only_main", True),
             respect_robots=_opt_bool(args, "respect_robots", False),
             cache=cache,
+            escalate=_opt_escalate(args),
+            max_escalations=_opt_max_escalations(args),
         )
         if fmt == "json":
             return _dumps({"success": True, "data": doc.to_dict()})
@@ -366,6 +416,8 @@ class MCPServer:
             include_paths=_opt_str_list(args, "include_paths"),
             exclude_paths=_opt_str_list(args, "exclude_paths"),
             index=_opt_bool(args, "index", False),
+            escalate=_opt_escalate(args),
+            max_escalations=_opt_max_escalations(args),
         )
         pages = []
         for page in result.pages:
@@ -373,6 +425,7 @@ class MCPServer:
                 "url": page.url,
                 "depth": page.depth,
                 "title": page.document.metadata.title,
+                "escalation": page.document.escalation.to_dict(),
             }
             if include_markdown:
                 item["markdown"] = page.document.markdown
@@ -386,6 +439,8 @@ class MCPServer:
             "pages": pages,
             "errors": [error.to_dict() for error in result.errors],
         }
+        if result.escalation is not None:
+            payload["escalation"] = result.escalation
         return _dumps(payload)
 
     def _tool_map(self, args: dict[str, Any]) -> str:
@@ -413,8 +468,12 @@ class MCPServer:
             only_main=_opt_bool(args, "only_main", True),
             respect_robots=_opt_bool(args, "respect_robots", False),
             model=model,
+            escalate=_opt_escalate(args),
+            max_escalations=_opt_max_escalations(args),
         )
         payload = {"url": result["url"], "extraction": result["extraction"], "data": result["data"]}
+        if "escalation" in result:
+            payload["escalation"] = result["escalation"]
         if "model" in result:
             payload["model"] = result["model"]
         return _dumps(payload)
@@ -426,6 +485,8 @@ class MCPServer:
             limit=_opt_int(args, "limit", 5, minimum=1, maximum=20),
             engine=engine,
             scrape=_opt_bool(args, "scrape", False),
+            escalate=_opt_escalate(args),
+            max_escalations=_opt_max_escalations(args),
         )
         return _dumps({"results": [result.to_dict() for result in results]})
 
@@ -434,6 +495,8 @@ class MCPServer:
             _req(args, "url"),
             only_main=_opt_bool(args, "only_main", True),
             respect_robots=_opt_bool(args, "respect_robots", False),
+            escalate=_opt_escalate(args),
+            max_escalations=_opt_max_escalations(args),
         )
         return _dumps(result.to_dict())
 

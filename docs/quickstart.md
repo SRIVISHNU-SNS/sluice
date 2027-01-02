@@ -59,9 +59,32 @@ Need structured fields instead of prose?
 sluice scrape https://example.com --json | jq '.data.metadata'
 ```
 
-The JSON document includes `markdown`, `text`, `links` and `metadata` (title,
+The JSON document includes `markdown`, `text`, `links`, `metadata` (title,
 description, author, Open Graph, Twitter cards, JSON-LD, headings, word count,
-cache and timing information).
+cache and timing information) and `escalation` (which rendering tier ran, why,
+signals, site-memory state and budget).
+
+### JavaScript-heavy pages (adaptive escalation)
+
+The default path is pure-stdlib and browser-free. When a page looks unfinished —
+a bot challenge, an empty `#root`/`#__next`/`#__nuxt`/`#app` shell, a
+`<noscript>` wall or almost no text alongside script/SPA markers — Sluice can
+automatically render it with a locally installed Chromium-based browser (Edge,
+Chrome or Chromium), falling back to an optional Firecrawl-compatible cloud
+endpoint when configured. Successful renders are remembered per site section
+with a TTL so repeat scrapes skip the fast path.
+
+```bash
+sluice scrape https://example.com/app --escalate auto    # default
+sluice scrape https://example.com/app --escalate never   # disable escalation
+sluice scrape https://example.com/app --escalate browser # force local browser
+sluice scrape https://example.com/app --max-escalations 2 --json
+```
+
+A one-line escalation summary goes to stderr; `data.escalation` in JSON is
+always present. Configure a browser command or cloud endpoint in
+`sluice.toml` or environment variables — see
+[configuration.md](configuration.md#adaptive-escalation).
 
 ## Discover and crawl a site
 
@@ -183,12 +206,14 @@ The server binds to `127.0.0.1` by default and exposes an OpenAPI description at
 Everything persistent is stored in a single SQLite database:
 
 ```text
-~/.sluice/sluice.db      HTTP cache, crawl jobs, knowledge base
+~/.sluice/sluice.db      HTTP cache, crawl jobs, knowledge base, escalation site memory
 ```
 
 Override the directory with `--home DIR`, `SLUICE_HOME` or a `sluice.toml`
 file. Keep the database (slower TTL cache), purge it with `sluice cache clear`,
-`sluice kb clear --yes` and manage crawl history with `sluice jobs`.
+`sluice kb clear --yes` and manage crawl history with `sluice jobs`. Escalation
+memory can be inspected/cleared from Python via `app.escalation_memory()` and
+`app.clear_escalation_memory()`.
 
 ## Try the examples
 

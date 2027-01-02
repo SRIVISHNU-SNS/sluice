@@ -30,9 +30,15 @@ small, quality-first project, and items ship when they are tested and documented
       snippets, URL-prefix filters, file and URL indexing, re-index on update.
 - [x] **Interfaces** — CLI (`sluice`), REST API (`sluice serve`) with OpenAPI,
       MCP stdio server (`sluice mcp`), typed Python SDK.
+- [x] **Adaptive escalation** — stdlib fast path first; unfinished pages
+      (`challenge`, `empty_app_root`, `noscript_wall`, `low_text`) can escalate
+      to a local headless Chromium-based browser and then an optional
+      Firecrawl-compatible cloud renderer, with per-site memory + TTL rechecks,
+      shared run budgets (`max_escalations`), modes `auto|never|browser|cloud`
+      and per-document `escalation` transparency across CLI/REST/MCP/Python.
 - [x] **Configuration** — `sluice.toml`, environment variables, flags,
       constructor overrides, masked secrets.
-- [x] **Quality** — 244 offline tests against a local fixture site, ruff, CI on
+- [x] **Quality** — 285 offline tests against a local fixture site, ruff, CI on
       Python 3.11–3.14, MIT license, full documentation, runnable examples,
       reproducible benchmark.
 
@@ -42,10 +48,11 @@ Planned and open for contribution:
 
 - **PyPI publication** — trusted publishing workflow is prepared; release once
   the API surface has settled.
-- **Browser-rendered scraping (optional)** — a pluggable renderer hook so a
-  user-supplied browser (Playwright/Chromium, already installed) can render
-  JavaScript-heavy pages, while core Sluice stays dependency-free. Off by
-  default; never required for the standard paths.
+- **Escalation controls and renderer extensions** — CLI/REST management for
+  site memory (list/clear), custom renderer hooks beyond the built-in browser
+  and Firecrawl-compatible cloud tiers, and richer escalation metrics in
+  benchmark output. Core Sluice stays dependency-free and browser-free by
+  default.
 - **Incremental / resumable crawls** — persist the frontier queue so an
   interrupted crawl can resume without refetching, and a `--if-changed` mode
   that skips pages whose content hash has not changed.

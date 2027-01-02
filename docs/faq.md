@@ -19,10 +19,14 @@ SDK.
 ### How is it different from Firecrawl or a hosted scraping API?
 
 - **Runs locally.** No account, no API key for scraping, crawling, mapping,
-  extracting, searching (DuckDuckGo) or the knowledge base. Nothing is uploaded
-  to a third party.
+  extracting, searching (DuckDuckGo) or the knowledge base. The fast path sends
+  nothing to a third party.
 - **Zero runtime dependencies.** Pure Python standard library, Python ≥ 3.11.
-  No Node, no browser binary, no compiled extensions.
+  No Node, no bundled browser binary, no compiled extensions.
+- **Adaptive escalation when a page needs it.** Unfinished pages can optionally
+  render in a locally installed Chromium-based browser and, only if configured
+  and still needed, a Firecrawl-compatible cloud renderer — with site memory and
+  per-run budgets, while the default path stays browser-free.
 - **Includes a knowledge base.** Scraped and crawled pages can be indexed into
   SQLite FTS5 and queried with BM25 immediately — no separate vector database or
   search service.
@@ -32,13 +36,14 @@ SDK.
   `{ "success": true, "data": ... }` envelopes and `camelCase` request fields, so
   much of an existing Firecrawl-style integration maps over with small changes.
 
-What Sluice does **not** do is run a real browser. If a site is a
-JavaScript-only single-page app that returns an empty shell without a headless
-browser, Sluice will see the empty shell. See [JavaScript-heavy sites](#what-about-javascript-heavy-sites).
+Sluice does **not** bundle a browser. Its stdlib fast path returns complete HTML
+pages immediately; only when signals suggest an unfinished page does adaptive
+escalation try a local browser or configured cloud renderer. See
+[JavaScript-heavy sites](#what-about-javascript-heavy-sites).
 
 ### Is it production-ready?
 
-It is version 0.1.0. The engine is complete, tested with 244 offline tests,
+It is version 0.1.0. The engine is complete, tested with 285 offline tests,
 lint-clean with ruff, and used end-to-end through all four interfaces. It is
 aimed at developer machines, local agents, small internal services and research
 pipelines. See [SECURITY.md](../SECURITY.md) for deployment hardening notes and
@@ -77,12 +82,15 @@ knowledge base. Optional keys:
 | LLM extraction (`--llm`) | `SLUICE_LLM_API_KEY` (or `OPENAI_API_KEY`) |
 | Brave Search (`--engine brave`) | `SLUICE_BRAVE_API_KEY` |
 | REST API auth (`serve --api-key`) | `SLUICE_API_KEY` |
+| Cloud escalation (`cloud_endpoint` configured) | `SLUICE_CLOUD_API_KEY` (optional, some endpoints) |
+
+Local browser escalation needs no API key — only a local Chromium-based browser.
 
 ### Where is my data stored?
 
-In `~/.sluice/sluice.db` by default (HTTP cache, crawl jobs, knowledge base).
-Override with `--home DIR`, `SLUICE_HOME` or `[sluice] home` in `sluice.toml`.
-Deleting that directory resets everything.
+In `~/.sluice/sluice.db` by default (HTTP cache, crawl jobs, knowledge base and
+escalation site memory). Override with `--home DIR`, `SLUICE_HOME` or
+`[sluice] home` in `sluice.toml`. Deleting that directory resets everything.
 
 ### How do I use an isolated state directory per project?
 
@@ -100,7 +108,14 @@ Relative `home` paths are resolved against the config file's directory.
 ### Why did a page come back mostly empty?
 
 The most common cause is client-side rendering: content injected by JavaScript
-after load is not visible to a non-browser scraper. Other causes:
+after load is not visible to a non-browser scraper. Check `escalation` in the
+result: `reason`, `signals` and `errors` explain whether escalation was tried and
+why it did or did not improve the page. Ensure a Chromium-based browser is
+installed (or configure `browser_command`), or configure a cloud renderer if you
+want the second tier. `--escalate never` intentionally leaves pages on the fast
+path.
+
+Other causes:
 
 - the page returned a non-HTML binary (PDF, image) — Sluice raises
   `UnsupportedContentError` / `unsupported_content`;
@@ -111,13 +126,51 @@ after load is not visible to a non-browser scraper. Other causes:
 
 ### What about JavaScript-heavy sites?
 
-Sluice does not embed a browser engine. For sites whose HTML contains the content
-(server-rendered pages, most documentation, blogs, news, e-commerce product
-pages, GitHub, Wikipedia), it works well. For SPAs that need JavaScript, fetch
-the underlying API/JSON endpoints directly (`/v1/scrape` handles JSON responses
-too), use server-side rendering or a pre-rendering service, or use a
-browser-capable tool alongside Sluice. A pluggable browser renderer is on the
-[roadmap](roadmap.md).
+The default path is pure stdlib and browser-free. For server-rendered sites —
+most documentation, blogs, news, product pages, GitHub, Wikipedia — Sluice
+returns the fast result immediately with zero renderer overhead. When a page
+looks unfinished, `auto` mode detects signals in this order:
+
+1. `challenge` — bot-challenge markers such as “Just a moment” or “Checking your
+   browser”;
+2. `empty_app_root` — an empty `#root`, `#__next`, `#__nuxt` or `#app` shell;
+3. `noscript_wall` — a `<noscript>` fallback asking for JavaScript/cookies;
+4. `low_text` — very little visible text **and** script/SPA markers (tiny plain
+   pages without script markers stay on the fast path).
+
+When signals trigger, Sluice tries a locally installed headless Chromium-based
+browser (Edge, Chrome or Chromium, or a custom `browser_command`) and then an
+optional Firecrawl-compatible cloud renderer if `cloud_endpoint` is configured.
+Forced modes `--escalate browser` and `--escalate cloud` skip detection and force
+that tier; `--escalate never` disables everything. Successful renders are
+remembered per host and path section in SQLite, so repeat scrapes skip the fast
+path until `escalation_memory_ttl` expires (a clean fast result then clears the
+memory). `--max-escalations` caps renderer attempts per scrape or shared run
+(crawl, batch, search). For SPAs whose data comes from an API, fetching the
+JSON/HTML endpoint directly can still be simpler and faster.
+
+### Does adaptive escalation send my data anywhere?
+
+The fast path is local. Local browser escalation runs a browser executable on
+your machine. A cloud renderer is only used if you configure `cloud_endpoint`
+(and optionally `cloud_api_key`) and either auto-escalation selects it or you
+force `--escalate cloud`; in that case the target URL is sent to that endpoint.
+Set `escalate: never` or `maxEscalations: 0` on shared servers to forbid renderer
+use.
+
+### Why did escalation fail?
+
+- In `auto` mode a failed or unconfigured renderer does not fail the scrape: you
+  get the fast-path document and the reasons are recorded in `escalation.errors`.
+- In forced `browser` or `cloud` modes a failure raises `escalation_error` or
+  `escalation_unavailable` (REST: HTTP 502 with the same codes).
+- Common causes: no Chromium-based browser found (`browser_command` unset),
+  browser timeout (`browser_timeout`), a custom command that returned no HTML,
+  `cloud_endpoint` unset (`escalation_unavailable`), cloud HTTP/auth errors or a
+  network failure, or hitting the `max_escalations` budget.
+- A page that still looks unfinished after rendering is not considered improved;
+  try increasing `browser_wait_ms`, or check whether an anti-bot challenge is
+  blocking the page. Sluice does not solve CAPTCHAs or bypass anti-bot walls.
 
 ### Does Sluice respect robots.txt?
 
@@ -218,9 +271,10 @@ default (`SLUICE_USER_AGENT`).
 
 ### Does search scrape results by default?
 
-No. `--scrape` fetches every result page and adds `markdown` and `metadata` to
-each result; individual scrape failures are skipped silently (the item simply
-lacks those fields).
+No. `--scrape` fetches every result page and adds `markdown`, `metadata` and
+`escalation` to each result; individual scrape failures are skipped silently
+(the item simply lacks those fields). `--escalate` and `--max-escalations` apply
+to the scraped pages and share one budget per search call.
 
 ## Knowledge base
 

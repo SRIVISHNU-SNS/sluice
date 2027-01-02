@@ -1,4 +1,4 @@
-"""robots.txt parsing and caching."""
+"""robots.txt parsing and caching (RFC 9309 matching)."""
 
 from __future__ import annotations
 
@@ -6,31 +6,116 @@ import re
 import threading
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
-from urllib.robotparser import RobotFileParser
 
 from .errors import FetchError
 from .fetch import Fetcher
 
 _SITEMAP_RE = re.compile(r"(?im)^\s*sitemap\s*:\s*(\S+)\s*$")
 
+# A group is a list of user-agent tokens plus the rules that belong to it.
+# Each rule is (allow, pattern).
+_Group = tuple[list[str], list[tuple[bool, str]]]
+
+
+def _compile_rule(pattern: str) -> re.Pattern[str]:
+    """Compile a robots.txt path pattern supporting ``*`` wildcards and ``$``."""
+    anchored = pattern.endswith("$")
+    body = pattern[:-1] if anchored else pattern
+    parts = [re.escape(part) for part in body.split("*")]
+    expression = ".*".join(parts)
+    if anchored:
+        expression += r"\Z"
+    return re.compile("^" + expression)
+
+
+def _parse_groups(text: str) -> list[_Group]:
+    groups: list[_Group] = []
+    agents: list[str] = []
+    rules: list[tuple[bool, str]] = []
+    saw_rule = False
+
+    def close_group() -> None:
+        nonlocal agents, rules, saw_rule
+        if agents and rules:
+            groups.append((agents, rules))
+        agents = []
+        rules = []
+        saw_rule = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field_name, _, value = line.partition(":")
+        field_name = field_name.strip().lower()
+        value = value.strip()
+        if field_name == "user-agent":
+            if saw_rule:
+                close_group()
+            if value:
+                agents.append(value.lower())
+        elif field_name in ("allow", "disallow"):
+            saw_rule = True
+            if not agents:
+                continue
+            if not value:
+                # "Disallow:" with an empty value means allow everything.
+                continue
+            pattern = value
+            if not pattern.startswith(("/", "*")):
+                pattern = "/" + pattern
+            rules.append((field_name == "allow", pattern))
+    close_group()
+    return groups
+
 
 @dataclass
 class RobotsRules:
-    parser: RobotFileParser | None = None
+    groups: list[_Group] = field(default_factory=list)
     allow_all: bool = False
     disallow_all: bool = False
     crawl_delay: float | None = None
     sitemaps: list[str] = field(default_factory=list)
 
+    def _rules_for(self, user_agent: str) -> list[tuple[bool, str]]:
+        token = (user_agent or "").split("/")[0].strip().lower()
+        exact: list[tuple[bool, str]] = []
+        wildcard: list[tuple[bool, str]] = []
+        for agents, rules in self.groups:
+            tokens = [agent.split("/")[0].strip().lower() for agent in agents]
+            if token and token in tokens:
+                exact.extend(rules)
+            elif "*" in tokens:
+                wildcard.extend(rules)
+        return exact if exact else wildcard
+
     def can_fetch(self, url: str, user_agent: str) -> bool:
         if self.disallow_all:
             return False
-        if self.allow_all or self.parser is None:
+        if self.allow_all:
             return True
-        try:
-            return bool(self.parser.can_fetch(user_agent, url))
-        except Exception:  # pragma: no cover - robotparser is defensive already
+        rules = self._rules_for(user_agent)
+        if not rules:
             return True
+        parts = urlsplit(url)
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        best_allow = False
+        best_length = -1
+        matched = False
+        for allow, pattern in rules:
+            if not _compile_rule(pattern).match(target):
+                continue
+            matched = True
+            length = len(pattern)
+            if length > best_length:
+                best_length = length
+                best_allow = allow
+            elif length == best_length and allow:
+                # On equal specificity the Allow rule wins.
+                best_allow = True
+        return best_allow if matched else True
 
 
 def _extract_crawl_delay(text: str, user_agent: str) -> float | None:
@@ -53,10 +138,10 @@ def _extract_crawl_delay(text: str, user_agent: str) -> float | None:
         line = raw_line.split("#", 1)[0].strip()
         if not line or ":" not in line:
             continue
-        field, _, value = line.partition(":")
-        field = field.strip().lower()
+        field_name, _, value = line.partition(":")
+        field_name = field_name.strip().lower()
         value = value.strip()
-        if field == "user-agent":
+        if field_name == "user-agent":
             if saw_rule:
                 close_group()
                 agents = []
@@ -64,7 +149,7 @@ def _extract_crawl_delay(text: str, user_agent: str) -> float | None:
                 saw_rule = False
             if value:
                 agents.append(value.lower())
-        elif field == "crawl-delay":
+        elif field_name == "crawl-delay":
             saw_rule = True
             try:
                 parsed = float(value)
@@ -72,7 +157,7 @@ def _extract_crawl_delay(text: str, user_agent: str) -> float | None:
                 continue
             if parsed >= 0 and delay is None:
                 delay = parsed
-        elif field in ("allow", "disallow"):
+        elif field_name in ("allow", "disallow"):
             saw_rule = True
     close_group()
 
@@ -90,22 +175,20 @@ def parse_robots(text: str, user_agent: str = "*") -> RobotsRules:
     """Parse robots.txt content into :class:`RobotsRules`."""
     if not text or not text.strip():
         return RobotsRules(allow_all=True)
-    parser = RobotFileParser()
-    parser.parse(text.splitlines())
+    groups = _parse_groups(text)
     sitemaps: list[str] = []
-    try:
-        parsed_maps = parser.site_maps() or []
-    except Exception:  # pragma: no cover
-        parsed_maps = []
-    for entry in parsed_maps:
-        if entry not in sitemaps:
-            sitemaps.append(entry)
     for match in _SITEMAP_RE.finditer(text):
         entry = match.group(1).strip()
         if entry not in sitemaps:
             sitemaps.append(entry)
     crawl_delay = _extract_crawl_delay(text, user_agent)
-    return RobotsRules(parser=parser, crawl_delay=crawl_delay, sitemaps=sitemaps)
+    has_rules = any(rules for _, rules in groups)
+    return RobotsRules(
+        groups=groups,
+        allow_all=not has_rules,
+        crawl_delay=crawl_delay,
+        sitemaps=sitemaps,
+    )
 
 
 class RobotsCache:

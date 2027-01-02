@@ -16,6 +16,8 @@ from .client import Sluice
 from .config import Config, load_config
 from .errors import (
     ConfigError,
+    EscalationError,
+    EscalationUnavailableError,
     ExtractionError,
     FetchError,
     HTTPStatusError,
@@ -36,6 +38,7 @@ from .models import (
     CrawlPage,
     CrawlResult,
     Document,
+    EscalationInfo,
     IndexResult,
     KBHit,
     Link,
@@ -53,6 +56,7 @@ __all__ = [
     "FetchResponse",
     "Fetcher",
     "Document",
+    "EscalationInfo",
     "Metadata",
     "Link",
     "Chunk",
@@ -75,6 +79,8 @@ __all__ = [
     "SearchError",
     "NotFoundError",
     "LLMError",
+    "EscalationError",
+    "EscalationUnavailableError",
     "StorageError",
     "__version__",
 ]

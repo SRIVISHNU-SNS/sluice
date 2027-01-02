@@ -14,7 +14,8 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .client import Sluice
-from .errors import SluiceError
+from .errors import ConfigError, SluiceError
+from .escalation import normalize_mode
 from .markdown import with_frontmatter
 from .version import __version__
 
@@ -133,7 +134,7 @@ _LANDING_HTML = """<!doctype html>
       <table>
         <thead><tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr></thead>
         <tbody>
-          <tr><td class="m">POST</td><td class="e">/v1/scrape</td><td class="p">Turn one URL into clean Markdown + metadata</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v1/scrape</td><td class="p">Turn one URL into clean Markdown + metadata (auto-escalates JS shells)</td></tr>
           <tr><td class="m">POST</td><td class="e">/v1/crawl</td><td class="p">Start an async site crawl (returns a job id)</td></tr>
           <tr><td class="m">GET</td><td class="e">/v1/crawl/{id}</td><td class="p">Poll crawl status and results</td></tr>
           <tr><td class="m">DELETE</td><td class="e">/v1/crawl/{id}</td><td class="p">Cancel a running crawl</td></tr>
@@ -158,6 +159,7 @@ curl -s http://HOST:PORT/v1/scrape \\
   -d '{"url": "https://example.com"}'</pre>
       <p style="margin-top:1rem">Every response wraps its payload as <code>{ "success": true, "data": ... }</code>. See <code>/v1/openapi.json</code> for the full schema.</p>
       <p><strong>Local by default.</strong> Binds to <code>127.0.0.1</code>, stores state in one SQLite file, and needs no API key unless you enable auth.</p>
+      <p><strong>Adaptive escalation.</strong> A zero-overhead stdlib fast path runs first; JavaScript shells, challenge pages and empty app roots can escalate to a local headless browser or an optional Firecrawl-compatible cloud renderer. Pass <code>escalate</code> and <code>maxEscalations</code> to control it, and inspect <code>data.escalation</code> for the tier and reason.</p>
       <div class="links">
         <a href="/health">/health</a>
         <a href="/v1/openapi.json">OpenAPI</a>
@@ -241,6 +243,25 @@ def _opt_optional_bool(body: dict[str, Any], *names: str) -> bool | None:
         return None
     if not isinstance(value, bool):
         raise ApiError(400, "invalid_request", f"Field {names[0]} must be a boolean")
+    return value
+
+
+def _opt_escalate(body: dict[str, Any]) -> str | None:
+    value = _pick(body, "escalate", "escalationMode", "escalation_mode", default=None)
+    if value is None:
+        return None
+    try:
+        return normalize_mode(value)
+    except ConfigError as exc:
+        raise ApiError(400, "invalid_request", str(exc)) from exc
+
+
+def _opt_max_escalations(body: dict[str, Any]) -> int | None:
+    value = _pick(body, "maxEscalations", "max_escalations", default=None)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ApiError(400, "invalid_request", "Field maxEscalations must be an integer of at least 0")
     return value
 
 
@@ -439,6 +460,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             if isinstance(result, dict):
                 payload["data"] = result.get("data", [])
                 payload["errors"] = result.get("errors", [])
+                if "escalation" in result:
+                    payload["escalation"] = result["escalation"]
             if job.get("error"):
                 payload["error"] = job["error"]
             self._json(200, payload)
@@ -490,6 +513,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
                 respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
                 max_chars=_opt_int(body, "maxChars", "max_chars", "maxChunkChars", default=1800, minimum=100, maximum=20000),
                 overlap=_opt_int(body, "overlap", default=200, minimum=0, maximum=5000),
+                escalate=_opt_escalate(body),
+                max_escalations=_opt_max_escalations(body),
             )
             self._json(200, {"success": True, "data": result.to_dict()})
         elif path == "/v1/kb/search":
@@ -530,6 +555,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             chunk=chunk,
             max_chars=_opt_int(body, "maxChars", "max_chars", default=1800, minimum=100, maximum=20000),
             overlap=_opt_int(body, "overlap", default=200, minimum=0, maximum=5000),
+            escalate=_opt_escalate(body),
+            max_escalations=_opt_max_escalations(body),
         )
         data = doc.to_dict(include_html=include_html or "html" in formats, include_chunks=True)
         if frontmatter:
@@ -569,6 +596,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             scrape=_opt_bool(body, "scrape", default=False),
             only_main=_opt_bool(body, "onlyMain", "only_main", default=True),
             respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
+            escalate=_opt_escalate(body),
+            max_escalations=_opt_max_escalations(body),
         )
         self._json(200, {"success": True, "data": [result.to_dict() for result in results]})
 
@@ -586,6 +615,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             only_main=_opt_bool(body, "onlyMain", "only_main", default=True),
             respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
             model=model,
+            escalate=_opt_escalate(body),
+            max_escalations=_opt_max_escalations(body),
         )
         payload: dict[str, Any] = {
             "success": True,
@@ -594,6 +625,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             "data": result["data"],
             "metadata": result["metadata"],
         }
+        if "escalation" in result:
+            payload["escalation"] = result["escalation"]
         if "model" in result:
             payload["model"] = result["model"]
         self._json(200, payload)
@@ -613,6 +646,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             include_html=include_html,
             cache=_opt_optional_bool(body, "cache"),
             index=_opt_bool(body, "index", default=False),
+            escalate=_opt_escalate(body),
+            max_escalations=_opt_max_escalations(body),
         )
         self._json(200, {"success": True, **result.to_dict(include_html=include_html)})
 
@@ -632,6 +667,8 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             "only_main": _opt_bool(body, "onlyMain", "only_main", default=True),
             "include_html": _opt_bool(body, "includeHtml", "include_html", default=False),
             "index": _opt_bool(body, "index", default=False),
+            "escalate": _opt_escalate(body),
+            "max_escalations": _opt_max_escalations(body),
         }
         # Reject invalid regexes up-front, before a job is created.
         from .urls import compile_patterns
@@ -719,14 +756,51 @@ def openapi_spec(auth_enabled: bool = False) -> dict[str, Any]:
         "info": {
             "title": "Sluice API",
             "version": __version__,
-            "description": "Local-first web knowledge engine for AI agents: scrape, crawl, map, search, extract, and a local BM25 knowledge base.",
+            "description": (
+                "Local-first web knowledge engine for AI agents: scrape, crawl, map, search, extract, "
+                "and a local BM25 knowledge base. Scrape/crawl/batch/extract/search/kb-index accept "
+                "optional escalation controls (escalate: auto|never|browser|cloud, maxEscalations)."
+            ),
         },
         "servers": [{"url": "http://127.0.0.1:8765"}],
         "paths": paths,
         "components": {
             "securitySchemes": {
                 "bearerAuth": {"type": "http", "scheme": "bearer"},
-            }
+            },
+            "schemas": {
+                "EscalationOptions": {
+                    "type": "object",
+                    "description": (
+                        "Adaptive escalation controls. Sluice uses the stdlib fast path first, then "
+                        "optionally renders unfinished pages with a local browser and/or cloud renderer."
+                    ),
+                    "properties": {
+                        "escalate": {
+                            "type": "string",
+                            "enum": ["auto", "never", "browser", "cloud"],
+                            "default": "auto",
+                        },
+                        "maxEscalations": {"type": "integer", "minimum": 0},
+                    },
+                },
+                "EscalationInfo": {
+                    "type": "object",
+                    "description": "Which rendering tier produced a page, why, signals, budget and errors.",
+                    "properties": {
+                        "mode": {"type": "string"},
+                        "tier": {"type": "string", "enum": ["fast", "browser", "cloud"]},
+                        "escalated": {"type": "boolean"},
+                        "reason": {"type": "string"},
+                        "signals": {"type": "array", "items": {"type": "string"}},
+                        "tried": {"type": "array", "items": {"type": "string"}},
+                        "memory": {"type": "string"},
+                        "budget": {"type": "object"},
+                        "errors": {"type": "array", "items": {"type": "string"}},
+                        "elapsed_ms": {"type": "number"},
+                    },
+                },
+            },
         },
     }
     if auth_enabled:

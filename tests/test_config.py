@@ -189,6 +189,125 @@ def test_default_home_env() -> None:
     assert DEFAULT_USER_AGENT.startswith("Sluice/")
 
 
+def test_escalation_config_defaults_file_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    cfg = load_config(env={})
+    assert cfg.escalation_mode == "auto"
+    assert cfg.max_escalations == 10
+    assert cfg.escalation_memory is True
+    assert cfg.escalation_memory_ttl == 86400.0
+    assert cfg.browser_command is None
+    assert cfg.browser_timeout == 30.0
+    assert cfg.browser_wait_ms == 2000
+    assert cfg.cloud_endpoint is None
+    assert cfg.cloud_api_key is None
+    assert cfg.cloud_timeout == 60.0
+
+    config_file = tmp_path / "sluice.toml"
+    config_file.write_text(
+        textwrap.dedent(
+            """
+            [escalation]
+            mode = "cloud"
+            max_escalations = 5
+            memory = false
+            memory_ttl = 120.5
+            browser_command = "my-browser {url}"
+            browser_timeout = 12.5
+            browser_wait_ms = 500
+            cloud_endpoint = "https://render.example/v1"
+            cloud_api_key = "cloud-secret"
+            cloud_timeout = 9.5
+            """
+        ),
+        encoding="utf-8",
+    )
+    from_file = load_config(config_file, env={})
+    assert from_file.escalation_mode == "cloud"
+    assert from_file.max_escalations == 5
+    assert from_file.escalation_memory is False
+    assert from_file.escalation_memory_ttl == 120.5
+    assert from_file.browser_command == "my-browser {url}"
+    assert from_file.browser_timeout == 12.5
+    assert from_file.browser_wait_ms == 500
+    assert from_file.cloud_endpoint == "https://render.example/v1"
+    assert from_file.cloud_api_key == "cloud-secret"
+    assert from_file.cloud_timeout == 9.5
+
+    env = {
+        "SLUICE_ESCALATION_MODE": "Browser",
+        "SLUICE_MAX_ESCALATIONS": "0",
+        "SLUICE_ESCALATION_MEMORY": "off",
+        "SLUICE_ESCALATION_MEMORY_TTL": "0",
+        "SLUICE_BROWSER_COMMAND": "",
+        "SLUICE_BROWSER_TIMEOUT": "4",
+        "SLUICE_BROWSER_WAIT_MS": "0",
+        "SLUICE_CLOUD_ENDPOINT": "http://127.0.0.1:9/render",
+        "SLUICE_CLOUD_API_KEY": "env-cloud",
+        "SLUICE_CLOUD_TIMEOUT": "7",
+    }
+    from_env = load_config(config_file, env=env)
+    assert from_env.escalation_mode == "browser"
+    assert from_env.max_escalations == 0
+    assert from_env.escalation_memory is False
+    assert from_env.escalation_memory_ttl == 0.0
+    assert from_env.browser_command == ""
+    assert from_env.browser_timeout == 4.0
+    assert from_env.browser_wait_ms == 0
+    assert from_env.cloud_endpoint == "http://127.0.0.1:9/render"
+    assert from_env.cloud_api_key == "env-cloud"
+    assert from_env.cloud_timeout == 7.0
+
+
+def test_escalation_config_validation_and_secret_masking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    bad_files = [
+        ('mode = "headless"\n', "escalation"),
+        ("max_escalations = -1\n", "max_escalations"),
+        ("memory = 'maybe'\n", "escalation_memory"),
+        ("memory_ttl = -5\n", "escalation_memory_ttl"),
+        ("browser_timeout = 0\n", "browser_timeout"),
+        ("browser_wait_ms = -1\n", "browser_wait_ms"),
+        ("cloud_timeout = 0\n", "cloud_timeout"),
+        ('cloud_endpoint = "ftp://render.example/v1"\n', "cloud_endpoint"),
+    ]
+    for index, (body, _fragment) in enumerate(bad_files):
+        path = tmp_path / f"bad-{index}.toml"
+        path.write_text("[escalation]\n" + body, encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_config(path, env={})
+
+    for env in (
+        {"SLUICE_ESCALATION_MODE": "fast"},
+        {"SLUICE_MAX_ESCALATIONS": "-1"},
+        {"SLUICE_MAX_ESCALATIONS": "many"},
+        {"SLUICE_ESCALATION_MEMORY": "maybe"},
+        {"SLUICE_ESCALATION_MEMORY_TTL": "-1"},
+        {"SLUICE_BROWSER_TIMEOUT": "0"},
+        {"SLUICE_BROWSER_WAIT_MS": "-1"},
+        {"SLUICE_CLOUD_TIMEOUT": "0"},
+        {"SLUICE_CLOUD_ENDPOINT": "not-a-url"},
+    ):
+        with pytest.raises(ConfigError):
+            load_config(env=env)
+
+    cfg = Config(
+        home=str(tmp_path / "home"),
+        cloud_api_key="cloud-secret",
+        _env={},
+    )
+    public = cfg.to_public_dict()
+    assert public["cloud_api_key"] == "***"
+    assert "cloud-secret" not in str(public)
+    assert public["escalation_mode"] == "auto"
+    assert public["max_escalations"] == 10
+    assert Config(home=str(tmp_path / "home"), _env={}).to_public_dict()["cloud_api_key"] is None
+
+
 def test_home_resolution_survives_missing_home_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -46,6 +46,13 @@ lists the bearer security scheme when an API key is configured.
 - Unknown fields are ignored.
 - `POST` responses use HTTP `200` except `POST /v1/crawl`, which returns `202`
   with a job id.
+- **Adaptive escalation controls** are accepted by `/v1/scrape`, `/v1/crawl`,
+  `/v1/extract`, `/v1/search`, `/v1/batch` and `/v1/kb/index`:
+  - `escalate` (aliases `escalationMode`, `escalation_mode`): `"auto"` (default),
+    `"never"`, `"browser"` or `"cloud"`.
+  - `maxEscalations` / `max_escalations`: integer `≥ 0`; caps renderer attempts
+    for the request/run (crawl, batch and scraped search share one budget).
+  Invalid modes or budgets return `400 invalid_request`.
 
 ### Response envelopes
 
@@ -56,10 +63,13 @@ Successful calls wrap payloads in an object with `"success": true`:
 ```
 
 Some endpoints add their own top-level keys instead of `data` — `/v1/map` adds
-`count` and `links`; `/v1/extract` adds `url`, `extraction`, `data`, `metadata`;
-`/v1/batch` spreads its counters and `results`; `/v1/crawl` returns `id`,
-`status` and `url`; KB stats and document listings use `stats`, `documents` or
-`document`.
+`count` and `links`; `/v1/extract` adds `url`, `extraction`, `data`, `metadata`
+and `escalation`; `/v1/batch` spreads its counters, `results` and optional
+`escalation`; `/v1/crawl` returns `id`, `status` and `url`; KB stats and
+document listings use `stats`, `documents` or `document`. Scraped documents
+always include `data.escalation` (tier, reason, signals, tried, memory, budget,
+errors, elapsed_ms); finished crawl jobs and batches also carry a top-level
+`escalation` summary.
 
 Errors always look like this, with an appropriate HTTP status:
 
@@ -78,8 +88,9 @@ The `code` values are the same stable codes used by the CLI, MCP server and
 Python SDK: `invalid_request`, `invalid_json`, `invalid_url`, `unauthorized`,
 `not_found`, `conflict`, `payload_too_large`, `length_required`,
 `fetch_error`, `http_error`, `robots_disallowed`, `extraction_error`,
-`unsupported_content`, `search_error`, `llm_error`, `config_error`,
-`storage_error`, `internal_error`. Engine errors mirror the exception's
+`unsupported_content`, `search_error`, `llm_error`, `escalation_error`,
+`escalation_unavailable`, `config_error`, `storage_error`, `internal_error`.
+Engine errors mirror the exception's
 `http_status` and include `exc.to_dict()` in `error.details`.
 
 ### CORS and caching
@@ -132,6 +143,8 @@ Fetch one URL and return Markdown, text, links and metadata.
 | `overlap` | int | `200` | 0–5000 |
 | `cache` / `useCache` / `use_cache` | bool | client default | Override the HTTP cache for this call |
 | `cacheTtl` / `cache_ttl` | number | client default | Override cache TTL in seconds |
+| `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | `auto`, `never`, `browser` or `cloud` |
+| `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
 
 Response:
 
@@ -143,6 +156,12 @@ Response:
     "text": "Example Domain …",
     "links": [],
     "metadata": { "url": "https://example.com", "status_code": 200, "title": "Example Domain", "…": "…" },
+    "escalation": {
+      "mode": "auto", "tier": "fast", "escalated": false,
+      "reason": "fast path (content looks complete)", "signals": [], "tried": [],
+      "memory": "miss", "budget": { "limit": 10, "used": 0, "remaining": 10 },
+      "errors": [], "elapsed_ms": 12.4
+    },
     "chunks": []
   }
 }
@@ -171,6 +190,8 @@ Start a breadth-first crawl in a background thread. Returns `202 Accepted`:
 | `onlyMain` / `only_main` | bool | `true` | Main content only |
 | `includeHtml` / `include_html` | bool | `false` | Include `html` on each page in stored results |
 | `index` | bool | `false` | Index every crawled page into the local knowledge base |
+| `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | Adaptive escalation mode for every page |
+| `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempts shared across the crawl (`≥ 0`) |
 
 The start URL is always processed even if it does not match `includePaths`;
 discovered URLs must pass the filters. Page-level failures are recorded in
@@ -196,7 +217,10 @@ Poll a crawl job:
 - `status` is `running`, `completed`, `cancelled` or `failed`.
 - While running, `data` and `errors` are empty lists; counters update live.
 - When finished, `data` holds the page objects (same shape as CLI crawl
-  `data` entries) and `errors` holds any page failures.
+  `data` entries, each with `escalation`) and `errors` holds any page failures.
+- Finished crawl jobs also include a top-level `escalation` summary
+  (`escalated`, `tiers`, `memory_hits`, `signals`, `budget`) copied from the
+  stored job result.
 - Failed jobs include an `error` object with the same structure as API errors.
 - Unknown ids, or ids belonging to a non-crawl job, return `404 not_found`.
 
@@ -255,9 +279,11 @@ when known.
 | `scrape` | bool | `false` | Scrape each result; failures are skipped and leave out `markdown`/`metadata` |
 | `onlyMain` / `only_main` | bool | `true` | With `scrape` |
 | `respectRobots` / `respect_robots` | bool | `false` | With `scrape` |
+| `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | With `scrape` |
+| `maxEscalations` / `max_escalations` | int | config (`10`) | With `scrape`, shared across scraped results |
 
-Each item in `data` is `{ position, title, url, snippet }` plus `markdown` and
-`metadata` when scraping succeeded. Brave requires `SLUICE_BRAVE_API_KEY`;
+Each item in `data` is `{ position, title, url, snippet }` plus `markdown`,
+`metadata` and `escalation` when scraping succeeded. Brave requires `SLUICE_BRAVE_API_KEY`;
 DuckDuckGo rate limits surface as `502 search_error` suggesting Brave.
 
 ### `POST /v1/extract`
@@ -270,6 +296,8 @@ DuckDuckGo rate limits surface as `502 search_error` suggesting Brave.
 | `onlyMain` / `only_main` | bool | `true` | Rule mode: run on main content |
 | `respectRobots` / `respect_robots` | bool | `false` | Honour `robots.txt` |
 | `model` | string | config (`gpt-4o-mini`) | LLM model name |
+| `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | Adaptive escalation mode for the source page |
+| `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
 
 Response:
 
@@ -279,7 +307,8 @@ Response:
   "url": "https://example.com/article",
   "extraction": "rules",
   "data": { "title": "The Sluice Article", "links": ["https://example.com/docs/install"] },
-  "metadata": { "title": "The Sluice Article", "…": "…" }
+  "metadata": { "title": "The Sluice Article", "…": "…" },
+  "escalation": { "tier": "fast", "reason": "fast path (content looks complete)", "…": "…" }
 }
 ```
 
@@ -298,6 +327,8 @@ object). Rule mode on a non-HTML page returns `415 unsupported_content`.
 | `includeHtml` / `include_html` | bool | `false` | Include raw HTML on successful documents |
 | `cache` | bool | client default | Override HTTP cache |
 | `index` | bool | `false` | Index successful documents into the KB |
+| `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | Adaptive escalation mode |
+| `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempts shared across the batch |
 
 Successful entries preserve input order. Response:
 
@@ -308,8 +339,12 @@ Successful entries preserve input order. Response:
   "completed": 1,
   "failed": 1,
   "duration_ms": 132.5,
+  "escalation": {
+    "escalated": 0, "tiers": { "fast": 1 }, "memory_hits": 0,
+    "signals": {}, "budget": { "limit": 10, "used": 0, "remaining": 10 }
+  },
   "results": [
-    { "success": true, "data": { "markdown": "…", "metadata": {} } },
+    { "success": true, "data": { "markdown": "…", "metadata": {}, "escalation": { "tier": "fast", "…": "…" } } },
     { "success": false, "error": { "code": "http_error", "message": "HTTP 404 …" } }
   ],
   "errors": [ { "url": "https://example.com/missing", "depth": 0, "code": "http_error", "message": "…", "status": 404 } ]
@@ -327,6 +362,8 @@ Successful entries preserve input order. Response:
 | `respectRobots` / `respect_robots` | bool | `false` | |
 | `maxChars` / `max_chars` (alias `maxChunkChars`) | int | `1800` | 100–20000 |
 | `overlap` | int | `200` | 0–5000 |
+| `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | Adaptive escalation mode for the source page |
+| `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
 
 Returns `{ "success": true, "data": { "document_id", "url", "chunks", "chars" } }`.
 Re-indexing a URL replaces its chunks.
@@ -372,10 +409,13 @@ Deletes a job record (does not stop a running crawl); unknown ids return `404`.
 ## Examples
 
 ```bash
-# Scrape
+# Scrape (adaptive escalation runs automatically; override with escalate/maxEscalations)
 curl -s http://127.0.0.1:8765/v1/scrape \
   -H "Content-Type: application/json" \
   -d '{"url": "https://example.com", "frontmatter": true}'
+curl -s http://127.0.0.1:8765/v1/scrape \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com/app", "escalate": "never", "maxEscalations": 0}'
 
 # Start a crawl and poll it
 curl -s http://127.0.0.1:8765/v1/crawl \
@@ -447,4 +487,9 @@ closing the SQLite connection while a job thread is still writing causes a
 The REST server has no TLS and no built-in SSRF protection: it will fetch any
 URL a client sends, including loopback and private addresses. Bind it to
 loopback or a trusted network, set an API key if other machines can reach it,
-and put it behind a reverse proxy for TLS. See [SECURITY.md](../SECURITY.md).
+and put it behind a reverse proxy for TLS. Adaptive escalation stays local on
+the fast path; when cloud escalation is enabled and triggered, the target URL is
+sent to the configured `cloud_endpoint` with the optional bearer key, and a
+local browser tier runs a locally installed executable. Restrict `escalate` or
+set `maxEscalations: 0` on shared servers if that egress is unwanted. See
+[SECURITY.md](../SECURITY.md).

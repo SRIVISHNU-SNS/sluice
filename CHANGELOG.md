@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Adaptive escalation** — the stdlib fast path still runs first and returns
+  complete HTML pages with zero renderer overhead. Unfinished pages are detected
+  with ordered signals (`challenge`, `empty_app_root`, `noscript_wall`,
+  `low_text`) and can escalate to a locally installed headless Chromium-based
+  browser and then an optional Firecrawl-compatible cloud renderer. Includes
+  modes `auto|never|browser|cloud` (`--escalate`), per-run renderer budgets
+  (`--max-escalations`, shared across crawl/batch/search), per-host/section site
+  memory with TTL rechecks and fast-path clearing, and always-present
+  `escalation` transparency info on documents plus crawl/batch summaries. Wired
+  through the Python client, CLI, REST API (OpenAPI), MCP server and config/env
+  (`[escalation]`, `SLUICE_ESCALATION_*`, `SLUICE_BROWSER_*`, `SLUICE_CLOUD_*`);
+  new `EscalationError` / `EscalationUnavailableError` with codes
+  `escalation_error` / `escalation_unavailable`.
 - **Brand identity** — a complete visual kit under `assets/brand/`: the arch mark
   and outlined lowercase wordmark (fullmark, mark and wordmark in light and
   reverse), favicon set, GitHub/social avatar, the supplied crimson halftone
@@ -32,10 +45,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **REST landing page** — `GET /` on `sluice serve` is now a branded reference
-  page with the palette, full endpoint table, quick-start request and links to
-  the OpenAPI document.
+  page with the palette, full endpoint table, quick-start request, adaptive
+  escalation overview and links to the OpenAPI document.
 - **README and docs** — new banner, palette-matched badges, terminal and
-  architecture graphics, project map and brand section.
+  architecture graphics, project map, adaptive escalation guides and brand
+  section.
+- **Test suite** — expanded from 244 to 285 offline tests, adding escalation,
+  configuration, CLI, REST and robots coverage against the local fixture site
+  (including a fake browser subprocess and a cloud-renderer stub).
+
+### Fixed
+
+- **RFC 9309 robots matching** — `robots.txt` parsing now applies the
+  longest-match rule, wildcard and end-anchor semantics, `Allow`/`Disallow`
+  precedence and percent-encoding normalization correctly for crawl and map
+  enforcement.
 
 ## [0.1.0] - 2027-01-01
 

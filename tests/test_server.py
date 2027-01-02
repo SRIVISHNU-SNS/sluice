@@ -481,3 +481,144 @@ def test_oversized_body_is_rejected(api: str) -> None:
         assert response.status == 413 and payload["error"]["code"] == "payload_too_large"
     finally:
         connection.close()
+
+
+def _enable_fixture_cloud(app: Any, clean_site: Any) -> None:
+    app.config.browser_command = ""
+    app.config.cloud_endpoint = clean_site.url("/cloud/render")
+    app.config.cloud_api_key = "test-cloud-key"
+
+
+def test_escalation_endpoints_and_openapi(clean_site, api: str, app) -> None:
+    _enable_fixture_cloud(app, clean_site)
+    js_url = clean_site.url("/js-shell")
+
+    status, _, spec = _call(api, "GET", "/v1/openapi.json")
+    assert status == 200
+    schemas = spec["components"]["schemas"]
+    assert schemas["EscalationOptions"]["properties"]["escalate"]["enum"] == [
+        "auto",
+        "never",
+        "browser",
+        "cloud",
+    ]
+    assert "tier" in schemas["EscalationInfo"]["properties"]
+    assert "escalation controls" in spec["info"]["description"]
+    status, _, landing = _call(api, "GET", "/")
+    assert status == 200 and b"Adaptive escalation" in landing
+
+    # Auto escalation over REST uses the cloud fallback and reports transparency fields.
+    status, _, payload = _call(api, "POST", "/v1/scrape", {"url": js_url, "escalate": "auto"})
+    assert status == 200 and payload["success"] is True
+    data = payload["data"]
+    assert data["markdown"].startswith("# Rendered page for /js-shell")
+    info = data["escalation"]
+    assert info["tier"] == "cloud" and info["escalated"] is True
+    assert info["tried"] == ["browser", "cloud"]
+    assert "empty_app_root" in info["signals"]
+    assert any("local browser disabled" in error for error in info["errors"])
+    assert info["budget"] == {"limit": 10, "used": 2, "remaining": 8}
+    assert clean_site.state.cloud_requests
+
+    # snake_case and camelCase escalation_mode aliases and never mode.
+    status, _, never = _call(
+        api, "POST", "/v1/scrape", {"url": js_url, "escalation_mode": "never", "max_escalations": 0}
+    )
+    assert status == 200
+    assert never["data"]["escalation"]["mode"] == "never"
+    assert never["data"]["escalation"]["tier"] == "fast"
+    status, _, forced = _call(
+        api, "POST", "/v1/scrape", {"url": js_url, "escalationMode": "cloud", "maxEscalations": 1}
+    )
+    assert status == 200 and forced["data"]["escalation"]["reason"] == "forced cloud rendering"
+    assert forced["data"]["escalation"]["budget"] == {"limit": 1, "used": 1, "remaining": 0}
+
+    # Extract includes escalation info.
+    status, _, extracted = _call(
+        api,
+        "POST",
+        "/v1/extract",
+        {"url": js_url, "schema": {"title": "h1"}, "escalate": "cloud", "maxEscalations": 1},
+    )
+    assert status == 200
+    assert extracted["data"]["title"] == "Rendered page for /js-shell"
+    assert extracted["escalation"]["tier"] == "cloud"
+
+    # Batch shares the budget and reports both per-document and summary escalation.
+    status, _, batch = _call(
+        api,
+        "POST",
+        "/v1/batch",
+        {"urls": [js_url], "escalate": "cloud", "maxEscalations": 1},
+    )
+    assert status == 200
+    assert batch["escalation"]["escalated"] == 1
+    assert batch["escalation"]["budget"] == {"limit": 1, "used": 1, "remaining": 0}
+    assert batch["results"][0]["data"]["escalation"]["tier"] == "cloud"
+
+    # Search scraping includes escalation info on each scraped result.
+    def fake_ddg(self: Any, query: str, limit: int) -> list[dict[str, str]]:
+        return [{"title": "Shell", "url": js_url, "snippet": "One"}][:limit]
+
+    app.search_client._search_ddg = fake_ddg.__get__(app.search_client)  # type: ignore[method-assign]
+    status, _, searched = _call(
+        api,
+        "POST",
+        "/v1/search",
+        {"query": "shell", "scrape": True, "escalate": "cloud", "maxEscalations": 1},
+    )
+    assert status == 200
+    assert searched["data"][0]["escalation"]["tier"] == "cloud"
+
+    # KB index accepts escalation controls.
+    status, _, indexed = _call(
+        api,
+        "POST",
+        "/v1/kb/index",
+        {"url": js_url, "escalate": "cloud", "maxEscalations": 1},
+    )
+    assert status == 200 and indexed["data"]["chunks"] >= 1
+
+    # Crawl accepts escalation controls and stores the summary in the finished job.
+    status, _, started = _call(
+        api,
+        "POST",
+        "/v1/crawl",
+        {
+            "url": js_url,
+            "maxPages": 1,
+            "maxDepth": 0,
+            "respectRobots": False,
+            "escalate": "cloud",
+            "maxEscalations": 1,
+        },
+    )
+    assert status == 202
+    final = _poll_crawl(api, started["id"])
+    assert final["status"] == "completed"
+    assert final["escalation"]["budget"] == {"limit": 1, "used": 1, "remaining": 0}
+    assert final["data"][0]["escalation"]["tier"] == "cloud"
+
+
+def test_escalation_endpoint_validation(clean_site, api: str) -> None:
+    tiny = clean_site.url("/tiny")
+    endpoints = [
+        ("/v1/scrape", {"url": tiny}),
+        ("/v1/batch", {"urls": [tiny]}),
+        ("/v1/extract", {"url": tiny, "schema": {"title": "h1"}}),
+        ("/v1/search", {"query": "x"}),
+        ("/v1/kb/index", {"url": tiny}),
+        ("/v1/crawl", {"url": tiny}),
+    ]
+    for path, base in endpoints:
+        for extra in (
+            {"escalate": "headless"},
+            {"escalation_mode": 5},
+            {"maxEscalations": -1},
+            {"maxEscalations": True},
+            {"max_escalations": "2"},
+            {"maxEscalations": 1.5},
+        ):
+            status, _, payload = _call(api, "POST", path, {**base, **extra})
+            assert status == 400, (path, extra, payload)
+            assert payload["error"]["code"] == "invalid_request"

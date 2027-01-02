@@ -21,9 +21,10 @@ SQLite file.
    rendering, chunking, BM25 search, HTTP, the REST server and JSON-RPC are all
    implemented in-tree. Test and lint tools live in the `dev` extra.
 2. **Local-first.** Default paths need no API key and send nothing to a hosted
-   service. Cache, crawl jobs and the knowledge base live in
-   `~/.sluice/sluice.db`. External services (Brave Search, LLM endpoints) are
-   opt-in.
+   service. Cache, crawl jobs, the knowledge base and escalation site memory live
+   in `~/.sluice/sluice.db`. External services (Brave Search, LLM endpoints,
+   optional cloud renderer) are opt-in, and a locally installed browser is only
+   invoked when a page needs rendering.
 3. **One engine, many faces.** No feature exists only in the CLI or only in the
    REST API. Interfaces validate input and format output; behaviour lives in the
    client and engine modules.
@@ -56,7 +57,8 @@ resulting dataclasses with `to_dict()`.
 
 | Module | Responsibility |
 | --- | --- |
-| `scrape.py` | Orchestrates fetch → decode → parse → metadata/links → readability → Markdown → `Document`; classifies HTML, text, JSON and XML; rejects binaries |
+| `scrape.py` | Orchestrates fetch → decode → parse → metadata/links → readability → Markdown → `Document`; classifies HTML, text, JSON and XML; rejects binaries; runs fast-path detection and adaptive escalation |
+| `escalation.py` | Unfinished-page signal detection, escalation modes, local browser and cloud renderers, site memory lookup/refresh, shared renderer budget, summary helpers |
 | `crawl.py` | Concurrent BFS crawler: scope and regex filters, depth/page limits, sitemap seeding, robots and `Crawl-delay`, progress callbacks, cancellation, job persistence, per-page chunking/indexing |
 | `map.py` | URL discovery from `robots.txt` sitemaps and sitemap indexes, page links, and optional deep crawling; search and path filters |
 | `batch.py` | Bounded worker pool over `scraper.scrape`, preserving input order and collecting per-URL errors |
@@ -64,7 +66,7 @@ resulting dataclasses with `to_dict()`.
 | `search.py` | DuckDuckGo HTML and Brave Search clients, result parsing, optional scraping of results |
 | `kb.py` | Knowledge-base facade: document ids, Markdown indexing, safe FTS query building, hit creation |
 | `chunker.py` | Heading-aware section splitting and overlapping window chunking |
-| `models.py` | Dataclasses shared by every layer: `Document`, `Metadata`, `Link`, `Chunk`, `MapEntry`, `SearchResult`, `CrawlResult`, `CrawlPage`, `CrawlError`, `BatchResult`, `IndexResult`, `KBHit` |
+| `models.py` | Dataclasses shared by every layer: `Document`, `EscalationInfo`, `Metadata`, `Link`, `Chunk`, `MapEntry`, `SearchResult`, `CrawlResult`, `CrawlPage`, `CrawlError`, `BatchResult`, `IndexResult`, `KBHit` |
 | `errors.py` | `SluiceError` hierarchy with codes and HTTP statuses |
 | `config.py` | `Config` dataclass and layered `load_config` (defaults → TOML → env) |
 
@@ -82,7 +84,7 @@ resulting dataclasses with `to_dict()`.
 | `metadata.py` | Title, meta description/author/keywords, Open Graph, Twitter cards, canonical, favicon, language, JSON-LD parsing and flattening, headings outline |
 | `links.py` | `<base href>` resolution, absolute link extraction, deduplication |
 | `urls.py` | URL coercion (schemeless → `https://`), normalisation (lowercase host, default ports, fragment removal), site scope matching, regex compilation |
-| `store.py` | SQLite storage: schema, WAL, HTTP cache with TTL and size accounting, crawl jobs with cancellation and prefix lookup, knowledge-base documents/chunks/FTS5 with BM25 ranking and snippet generation |
+| `store.py` | SQLite storage: schema, WAL, HTTP cache with TTL and size accounting, crawl jobs with cancellation and prefix lookup, knowledge-base documents/chunks/FTS5 with BM25 ranking and snippet generation, per-host/section escalation memory |
 | `version.py` | `__version__` |
 
 ## Request flows
@@ -100,9 +102,41 @@ url
              │        → metadata.extract_metadata + links.extract_links
              │        → readability.extract_main (unless only_main=False)
              │        → markdown.MarkdownRenderer → text via plain_text
+             │        → escalation.detect_escalation_signals
+             │            ├─ no signals → fast Document (zero renderer overhead)
+             │            └─ signals or fresh site memory →
+             │                 budget → local browser → cloud renderer
+             │                 → re-check signals → re-parse rendered HTML/markdown
              └─ text/json/xml: decode, normalise newlines, wrap JSON/XML in code fences
-                 └─ models.Document (+ optional chunks, optional KB indexing)
+                 └─ models.Document (+ escalation info + optional chunks, optional KB indexing)
 ```
+
+### Adaptive escalation
+
+`escalation.py` implements a tiered fallback around the fast path:
+
+- **Detection** runs on the parsed DOM and returns signals in a stable order:
+  `challenge`, `empty_app_root`, `noscript_wall`, `low_text`. `low_text` only
+  fires when script/SPA markers are present, so a small complete page stays fast.
+- **Modes** — `auto` (default; detect and escalate), `never` (always fast path),
+  `browser` and `cloud` (force a tier for every page, still budgeted).
+- **Tiers** — a local headless Chromium-based browser (auto-detected or custom
+  `browser_command`; `--dump-dom` output) and then an optional Firecrawl-compatible
+  cloud endpoint (`POST {url, formats}` with optional bearer key). Rendered HTML
+  is re-checked for signals; an incomplete render falls through to the next tier.
+- **Site memory** — successful renders are stored under `host|/section/` (first
+  path segment or `/`) in `escalation_memory`. Fresh rows skip the fast path and
+  call the remembered renderer; stale rows trigger a fast-path recheck that either
+  clears the row (clean SSR now) or refreshes it. `memory = false` disables it.
+- **Budget** — `EscalationBudget` is thread-safe and consumed per renderer
+  attempt. A single scrape creates its own budget; `crawl`, `batch` and
+  `search --scrape` create one budget per run and share it across worker threads.
+- **Transparency** — every `Document.escalation` object records `mode`, `tier`,
+  `escalated`, `reason`, ordered `signals`, `tried` tiers, `memory` status,
+  budget snapshot, per-tier `errors` and `elapsed_ms`. Crawl and batch results
+  add a top-level summary; failures in forced tiers raise `EscalationError` or
+  `EscalationUnavailableError`, while `auto` falls back to the fast-path document
+  with the reasons recorded.
 
 ### Crawl
 
@@ -153,6 +187,7 @@ chunks(id PK, document_id FK→documents ON DELETE CASCADE, chunk_index,
        url, title, heading, heading_path json, text, chars)
 chunks_fts USING fts5(chunk_id UNINDEXED, document_id UNINDEXED,
                       url, title, heading, text, tokenize='unicode61')
+escalation_memory(key PK, host, section, tier, reason, hits, updated_at)
 ```
 
 BM25 ranking uses `bm25(chunks_fts, 0.0, 0.0, 2.0, 1.5, 1.0)`, snippets use
@@ -172,6 +207,10 @@ index stay consistent.
 - **REST server** — `ThreadingHTTPServer` handles each request in its own
   thread. Crawl jobs run on daemon threads and write results through the same
   storage layer.
+- **Escalation** — `EscalationBudget` uses a lock so crawl/batch/search workers
+  cannot exceed `max_escalations`; browser subprocesses and cloud requests run
+  per attempt with their own timeout, and memory rows are updated through the
+  thread-safe SQLite layer.
 - **Public guidance** — use one `Sluice` instance per process or per request
   thread group. Don't close a client while background jobs (REST crawl jobs)
   are still running.
@@ -191,6 +230,8 @@ SluiceError(code, message, url?, status?, retryable?, details?)
 │   ├── UnsupportedContentError  unsupported_content  415
 │   └── LLMError          llm_error            422
 ├── SearchError           search_error         502
+├── EscalationError       escalation_error     502
+│   └── EscalationUnavailableError  escalation_unavailable  502
 ├── NotFoundError         not_found            404
 └── StorageError          storage_error        500
 ```
@@ -231,6 +272,9 @@ The layers are deliberately decoupled:
   pass schemas through untouched.
 - Adding a **search engine** means extending `SearchClient` and passing the new
   engine name through config/CLI/REST/MCP validation.
+- Adding an **escalation renderer** means extending `BrowserRenderer` /
+  `CloudRenderer` (or the tier loop in `Scraper.scrape`) and keeping errors as
+  `EscalationError` subclasses so interfaces report the same contract.
 - Adding an **endpoint** means a route in `server.py`, strict validation, an
   entry in `openapi_spec()`, and tests in `tests/test_server.py`.
 - Adding a **tool** means an entry in `mcp.py` `TOOLS`, a handler in

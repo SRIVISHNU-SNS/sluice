@@ -13,6 +13,7 @@ from .config import Config, load_config
 from .crawl import CrawlOptions, crawl_site
 from .dom import parse_html
 from .errors import ConfigError, ExtractionError
+from .escalation import EscalationManager
 from .extract import extract_structured, llm_extract
 from .fetch import Fetcher, FetchOptions
 from .kb import index_document as _index_document
@@ -89,7 +90,13 @@ class Sluice:
         )
         self.fetcher = Fetcher(options, cache=self.storage)
         self.robots = RobotsCache(self.fetcher)
-        self.scraper = Scraper(self.fetcher, self.robots)
+        self.escalation = EscalationManager(self.config, self.storage)
+        self.scraper = Scraper(
+            self.fetcher,
+            self.robots,
+            escalation=self.escalation,
+            config=self.config,
+        )
         self.search_client = SearchClient(self.fetcher, config=self.config, scraper=self.scraper)
 
     # -- lifecycle --------------------------------------------------------
@@ -118,8 +125,13 @@ class Sluice:
         chunk: bool = False,
         max_chars: int = 1800,
         overlap: int = 200,
+        escalate: str | None = None,
+        max_escalations: int | None = None,
     ) -> Document:
         format_set = {str(fmt).lower() for fmt in formats}
+        mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
+        if max_escalations is not None:
+            self.escalation.make_budget(max_escalations)
         document = self.scraper.scrape(
             url,
             only_main=only_main,
@@ -128,6 +140,8 @@ class Sluice:
             use_cache=self.cache_enabled if cache is None else cache,
             cache_ttl=cache_ttl,
             raise_for_status=raise_for_status,
+            escalate=mode,
+            max_escalations=max_escalations,
         )
         if chunk or "chunks" in format_set:
             document.chunks = chunk_markdown(
@@ -154,13 +168,19 @@ class Sluice:
         index: bool = False,
         max_chars: int = 1800,
         overlap: int = 200,
+        escalate: str | None = None,
+        max_escalations: int | None = None,
     ) -> BatchResult:
+        mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
+        budget = self.escalation.make_budget(max_escalations)
         kwargs: dict[str, Any] = {
             "only_main": only_main,
             "respect_robots": respect_robots,
             "include_html": include_html,
             "use_cache": self.cache_enabled if cache is None else cache,
             "cache_ttl": cache_ttl,
+            "escalate": mode,
+            "budget": budget,
         }
         result = scrape_batch(self.scraper, urls, concurrency=concurrency, scrape_kwargs=kwargs)
         if index:
@@ -193,7 +213,12 @@ class Sluice:
         job_id: str | None = None,
         on_progress: Callable[[CrawlResult, Any, Any], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
+        escalate: str | None = None,
+        max_escalations: int | None = None,
     ) -> CrawlResult:
+        mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
+        if max_escalations is not None:
+            self.escalation.make_budget(max_escalations)
         options = CrawlOptions(
             max_pages=max_pages,
             max_depth=max_depth,
@@ -208,6 +233,8 @@ class Sluice:
             cache=cache,
             cache_ttl=self.config.cache_ttl if cache_ttl is None else cache_ttl,
             include_html=include_html,
+            escalate=mode,
+            max_escalations=max_escalations,
         )
         identifier = job_id or uuid.uuid4().hex
         params = options.summary()
@@ -315,6 +342,8 @@ class Sluice:
         api_key: str | None = None,
         llm_base_url: str | None = None,
         llm_timeout: float = 60.0,
+        escalate: str | None = None,
+        max_escalations: int | None = None,
     ) -> dict[str, Any]:
         if not isinstance(schema, dict) or not schema:
             raise ExtractionError("Extraction schema must be a non-empty JSON object")
@@ -324,6 +353,8 @@ class Sluice:
             respect_robots=respect_robots,
             cache=cache,
             include_html=not use_llm,
+            escalate=escalate,
+            max_escalations=max_escalations,
         )
         if use_llm:
             chosen_model = model or self.config.llm_model
@@ -341,6 +372,7 @@ class Sluice:
                 "model": chosen_model,
                 "data": data,
                 "metadata": document.metadata.to_dict(),
+                "escalation": document.escalation.to_dict(),
             }
         if document.metadata.source != "html" or document.raw_html is None:
             raise ExtractionError("Rule-based extraction requires an HTML document")
@@ -354,6 +386,7 @@ class Sluice:
             "extraction": "rules",
             "data": data,
             "metadata": document.metadata.to_dict(),
+            "escalation": document.escalation.to_dict(),
         }
 
     # -- search -----------------------------------------------------------
@@ -366,7 +399,11 @@ class Sluice:
         scrape: bool = False,
         only_main: bool = True,
         respect_robots: bool = False,
+        escalate: str | None = None,
+        max_escalations: int | None = None,
     ) -> list[SearchResult]:
+        mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
+        budget = self.escalation.make_budget(max_escalations)
         return self.search_client.search(
             query,
             limit=limit,
@@ -376,6 +413,8 @@ class Sluice:
                 "only_main": only_main,
                 "respect_robots": respect_robots,
                 "use_cache": self.cache_enabled,
+                "escalate": mode,
+                "budget": budget,
             },
         )
 
@@ -411,11 +450,25 @@ class Sluice:
         cache: bool | None = None,
         max_chars: int = 1800,
         overlap: int = 200,
+        escalate: str | None = None,
+        max_escalations: int | None = None,
     ) -> IndexResult:
         document = self.scrape(
-            url, only_main=only_main, respect_robots=respect_robots, cache=cache
+            url,
+            only_main=only_main,
+            respect_robots=respect_robots,
+            cache=cache,
+            escalate=escalate,
+            max_escalations=max_escalations,
         )
         return self.index_document(document, max_chars=max_chars, overlap=overlap)
+
+    # -- escalation memory ------------------------------------------------
+    def escalation_memory(self) -> list[dict[str, Any]]:
+        return self.storage.memory_list()
+
+    def clear_escalation_memory(self) -> int:
+        return self.storage.memory_clear()
 
     def kb_search(
         self, query: str, *, limit: int = 8, url_filter: str | None = None

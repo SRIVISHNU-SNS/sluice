@@ -84,6 +84,8 @@ doc = app.scrape(
     chunk: bool = False,
     max_chars: int = 1800,
     overlap: int = 200,
+    escalate: str | None = None,
+    max_escalations: int | None = None,
 ) -> Document
 ```
 
@@ -97,6 +99,11 @@ doc = app.scrape(
   content type allows it instead of raising `HTTPStatusError`.
 - `respect_robots=True` raises `RobotDisallowedError` when `robots.txt` forbids
   the URL.
+- `escalate` overrides the configured adaptive escalation mode for this call
+  (`auto`, `never`, `browser` or `cloud`); `max_escalations` overrides the
+  per-run renderer budget (`≥ 0`). Invalid modes raise `ConfigError`. Forced
+  tiers raise `EscalationError` or `EscalationUnavailableError` on failure;
+  `auto` falls back to the fast-path document and records the reason/errors.
 
 `Document` fields:
 
@@ -110,6 +117,14 @@ doc = app.scrape(
 | `metadata` | `Metadata` | See below |
 | `raw_html` | `str \| None` | Present when HTML was requested |
 | `chunks` | `list[Chunk] \| None` | Present when chunking was requested |
+| `escalation` | `EscalationInfo` | Always present: tier, reason, signals, memory, budget, errors and timing |
+
+`EscalationInfo` fields: `mode` (`auto`/`never`/`browser`/`cloud`), `tier`
+(`fast`/`browser`/`cloud`), `escalated` (`bool`), `reason` (`str`), `signals`
+(ordered subset of `challenge`, `empty_app_root`, `noscript_wall`, `low_text`),
+`tried` (renderers attempted), `memory` (`off`/`disabled`/`miss`/`fresh`/`stale`/
+`hit`/`stored`/`refreshed`/`cleared`), `budget` (`{limit, used, remaining}`),
+`errors` (per-tier failure strings) and `elapsed_ms`.
 
 `Metadata` includes: `url`, `final_url`, `status_code`, `content_type`,
 `title`, `description`, `author`, `published_time`, `modified_time`,
@@ -136,13 +151,17 @@ result = app.batch(
     index: bool = False,
     max_chars: int = 1800,
     overlap: int = 200,
+    escalate: str | None = None,
+    max_escalations: int | None = None,
 ) -> BatchResult
 ```
 
 `BatchResult` has `results: list[Document]` (successful, in input order),
-`errors: list[CrawlError]`, `duration_ms`, and properties `total`, `completed`,
-`failed`. `to_dict(include_html=False)` returns
-`{"total", "completed", "failed", "duration_ms", "results": [{"success": True, "data": …} | {"success": False, "error": …}]}`.
+`errors: list[CrawlError]`, `duration_ms`, `escalation: dict | None`, and
+properties `total`, `completed`, `failed`. All pages share one escalation budget
+when `max_escalations` is set. `to_dict(include_html=False)` returns
+`{"total", "completed", "failed", "duration_ms", "results": [{"success": True, "data": …} | {"success": False, "error": …}], "escalation": …}`;
+each successful `data` object also has its own `escalation`.
 
 ## `app.crawl(url, ...) -> CrawlResult`
 
@@ -170,6 +189,8 @@ result = app.crawl(
     job_id: str | None = None,
     on_progress: Callable[[CrawlResult, CrawlPage | None, CrawlError | None], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    escalate: str | None = None,
+    max_escalations: int | None = None,
 ) -> CrawlResult
 ```
 
@@ -186,13 +207,16 @@ result = app.crawl(
   Requesting cancellation through `app.storage.request_cancel(job_id)` also
   stops the crawl.
 - `chunk=True` attaches chunks per page; `index=True` indexes every page.
+- `escalate` and `max_escalations` control adaptive escalation for the crawl;
+  the budget is shared across all crawl workers and pages.
 
 `CrawlResult` fields: `id`, `status`, `start_url`, `pages`, `errors`,
-`duration_ms`, `config`, `created_at`; properties `total`, `completed`,
-`failed`. `CrawlPage` has `url`, `depth`, `document`. `CrawlError` has `url`,
+`duration_ms`, `config`, `created_at`, `escalation` (summary dict or `None`);
+properties `total`, `completed`, `failed`. `CrawlPage` has `url`, `depth`,
+`document` (with its own `escalation`). `CrawlError` has `url`,
 `depth`, `code`, `message`, and optional `status`. `to_dict(include_pages=True,
 include_html=False, include_chunks=False)` produces the CLI/REST payload
-(`data` holds the pages).
+(`data` holds the pages, `escalation` the summary for the run).
 
 ## `app.map(url, ...) -> list[MapEntry]`
 
@@ -234,13 +258,16 @@ result = app.extract(
     api_key: str | None = None,
     llm_base_url: str | None = None,
     llm_timeout: float = 60.0,
+    escalate: str | None = None,
+    max_escalations: int | None = None,
 ) -> dict[str, Any]
 ```
 
-Returns `{"url", "extraction": "rules" | "llm", "data", "metadata"}` plus
-`"model"` in LLM mode. `schema` must be a non-empty dict; otherwise
-`ExtractionError` is raised. Rule mode requires an HTML source. See
-[extraction.md](extraction.md) for the schema language.
+Returns `{"url", "extraction": "rules" | "llm", "data", "metadata",
+"escalation"}` plus `"model"` in LLM mode. `schema` must be a non-empty dict;
+otherwise `ExtractionError` is raised. Rule mode requires an HTML source. See
+[extraction.md](extraction.md) for the schema language. `escalate` and
+`max_escalations` control how the source page is scraped before extraction.
 
 ## `app.search(query, ...) -> list[SearchResult]`
 
@@ -253,33 +280,52 @@ results = app.search(
     scrape: bool = False,
     only_main: bool = True,
     respect_robots: bool = False,
+    escalate: str | None = None,
+    max_escalations: int | None = None,
 ) -> list[SearchResult]
 ```
 
-`SearchResult(position, title, url, snippet, markdown, metadata)`.
+`SearchResult(position, title, url, snippet, markdown, metadata, escalation)`.
 `limit` is clamped to 1–50. With `scrape=True`, each result's page is scraped;
-failures are skipped and leave `markdown`/`metadata` as `None`. Missing Brave
-keys, rate limits and malformed responses raise `SearchError`.
+failures are skipped and leave `markdown`/`metadata` as `None`. Scraped results
+carry an `escalation` dict, and all scraped results in one call share the
+`max_escalations` budget. Missing Brave keys, rate limits and malformed
+responses raise `SearchError`.
 
 ## Knowledge base
 
 ```python
 app.index_url(url, *, only_main=True, respect_robots=False, cache=None,
-              max_chars=1800, overlap=200) -> IndexResult
+              max_chars=1800, overlap=200, escalate=None, max_escalations=None) -> IndexResult
 app.index_document(document, *, max_chars=1800, overlap=200) -> IndexResult
 app.index_markdown(url, markdown, *, title="", max_chars=1800, overlap=200) -> IndexResult
 app.kb_search(query, *, limit=8, url_filter=None) -> list[KBHit]
 ```
 
 `IndexResult(document_id, url, chunks, chars)`. Re-indexing a URL replaces the
-previous chunks atomically. `KBHit` carries `chunk_id`, `url`, `title`,
-`heading`, `heading_path`, `chunk_index`, `text`, `snippet`, `score` and
-`to_dict()` rounds `score` to four decimals. See [knowledge-base.md](knowledge-base.md).
+previous chunks atomically. `index_url` accepts `escalate` / `max_escalations`
+for scraping the URL before indexing. `KBHit` carries `chunk_id`, `url`,
+`title`, `heading`, `heading_path`, `chunk_index`, `text`, `snippet`, `score`
+and `to_dict()` rounds `score` to four decimals. See
+[knowledge-base.md](knowledge-base.md).
+
+## Escalation memory
+
+```python
+app.escalation_memory() -> list[dict]   # rows: key, host, section, tier, reason, hits, updated_at
+app.clear_escalation_memory() -> int    # number of remembered site sections removed
+```
+
+Site memory tracks host/section pairs that needed browser or cloud rendering.
+Fresh entries skip the fast path; after `escalation_memory_ttl` a recheck runs
+and a clean fast path clears the row. Memory is stored in the same SQLite file
+and can be disabled with `[escalation] memory = false`.
 
 Direct storage helpers are available on `app.storage` (SQLite): `kb_list`,
 `kb_get_document`, `kb_delete`, `kb_clear`, `kb_stats`, `list_jobs`,
 `find_job`, `get_job`, `delete_job`, `request_cancel`, `cache_stats`,
-`cache_purge`.
+`cache_purge`, `memory_list`, `memory_get`, `memory_put`, `memory_record_hit`,
+`memory_delete`, `memory_clear`.
 
 ## Exceptions
 
@@ -297,6 +343,8 @@ SluiceError
 │   ├── UnsupportedContentError  unsupported_content  415
 │   └── LLMError             llm_error             422
 ├── SearchError              search_error          502
+├── EscalationError          escalation_error      502
+│   └── EscalationUnavailableError  escalation_unavailable  502
 ├── NotFoundError            not_found             404
 └── StorageError             storage_error         500
 ```
@@ -327,6 +375,7 @@ from sluice.markdown import html_to_markdown, with_frontmatter, plain_text
 from sluice.extract import extract_structured, llm_extract
 from sluice.chunker import chunk_markdown, split_text
 from sluice.selectors import query, query_all
+from sluice.escalation import detect_escalation_signals, EscalationBudget
 from sluice.robots import parse_robots
 from sluice.sitemap import parse_sitemap
 from sluice.urls import normalize_url, same_site, url_allowed

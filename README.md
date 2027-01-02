@@ -10,7 +10,7 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-7A1218?style=flat&amp;labelColor=1B0709" alt="Python 3.11–3.14"></a>
   <img src="https://img.shields.io/badge/dependencies-zero-7A1218?style=flat&amp;labelColor=1B0709" alt="Zero dependencies">
   <a href="docs/mcp.md"><img src="https://img.shields.io/badge/MCP-stdio%20server-7A1218?style=flat&amp;labelColor=1B0709" alt="MCP server"></a>
-  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-244%20offline%20%C2%B7%20passing-7A1218?style=flat&amp;labelColor=1B0709" alt="244 tests passing"></a>
+  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-285%20offline%20%C2%B7%20passing-7A1218?style=flat&amp;labelColor=1B0709" alt="285 tests passing"></a>
 </p>
 
 <p align="center">
@@ -72,14 +72,20 @@ context** — not as a bill, a rate-limited API key or a data-sharing agreement.
 - **Polite by design.** `robots.txt` and `Crawl-delay` are honoured for crawl
   and map by default, requests are paced per host, and retries respect
   `Retry-After`.
+- **Adaptive escalation.** The zero-overhead stdlib fast path always runs first.
+  JavaScript shells, challenge pages and empty app roots can escalate to a
+  locally installed headless browser and, only if needed, an optional
+  Firecrawl-compatible cloud renderer — with per-site memory, TTL rechecks and
+  per-run budgets. Nothing is added to the dependency tree.
 - **Batteries included, batteries measurable.** A reproducible offline benchmark
-  and 244 tests against a local fixture website ship with the repo.
+  and 285 tests against a local fixture website ship with the repo.
 
 ## What you get
 
 | Capability | What it does |
 | --- | --- |
 | **Scrape** | URL → clean Markdown (main content extracted, boilerplate removed), frontmatter, plain text, links, metadata (Open Graph, Twitter, JSON-LD, headings), chunks. Handles HTML, XHTML, text, Markdown, CSV, JSON and XML; rejects binaries with a typed error. |
+| **Adaptive escalation** | Fast stdlib path first; unfinished pages (`challenge`, `empty_app_root`, `noscript_wall`, `low_text`) escalate to a local headless Chromium-based browser and then an optional cloud renderer. Modes `auto`/`never`/`browser`/`cloud`, per-run budget, site memory with TTL and always-present `escalation` transparency data. |
 | **Crawl** | Concurrent breadth-first crawling with depth/page limits, regex include/exclude, subdomain control, robots + `Crawl-delay`, sitemap seeding, live progress, cancellation, persistent jobs, Markdown export and optional indexing. |
 | **Map** | Fast URL discovery from `sitemap.xml` (including sitemap indexes) and link graphs, optional deep discovery, search filtering, path filters, robots awareness. |
 | **Batch** | Bounded concurrent scraping that preserves input order and reports per-URL success or error. |
@@ -87,7 +93,7 @@ context** — not as a bill, a rate-limited API key or a data-sharing agreement.
 | **Search** | DuckDuckGo HTML (keyless) and Brave Search API, with optional scraping of every result. |
 | **Knowledge base** | Heading-aware chunking, SQLite FTS5 BM25 ranking, snippets, URL-prefix filters, URL/Markdown/crawl/batch indexing, re-index on update. |
 | **Interfaces** | CLI, REST API with OpenAPI + async crawl jobs, MCP stdio server, typed Python client. |
-| **Storage** | One SQLite file: TTL HTTP cache, crawl job history, knowledge base. WAL mode, cascade deletes, atomic re-index. |
+| **Storage** | One SQLite file: TTL HTTP cache, crawl job history, knowledge base and per-site escalation memory. WAL mode, cascade deletes, atomic re-index. |
 
 ## Quickstart
 
@@ -123,6 +129,13 @@ sluice scrape https://example.com --json
 sluice scrape https://example.com --frontmatter -o page.md
 sluice scrape https://example.com --format links
 ```
+
+If a page is a JavaScript shell, Sluice detects it and tries a locally installed
+Chromium-based browser (or an optional configured cloud renderer), remembering
+that site section so repeat scrapes skip the fast path. Pass `--escalate never`
+to disable it, `--escalate browser|cloud` to force a tier, or read
+`data.escalation` in `--json` output for the tier, reason, signals, budget and
+any renderer errors.
 
 ### 2. Map and crawl a site
 
@@ -226,8 +239,11 @@ with Sluice(home="./state") as app:
 ```
 
 `Sluice` exposes `scrape`, `batch`, `crawl`, `map`, `extract`, `search`,
-`index_url`, `index_document`, `index_markdown` and `kb_search`. All data
-models are dataclasses; all failures derive from `SluiceError` with `code`,
+`index_url`, `index_document`, `index_markdown`, `kb_search`,
+`escalation_memory` and `clear_escalation_memory`. Scrape, batch, crawl,
+extract, search and index methods accept `escalate` / `max_escalations`, and every
+`Document` carries an `escalation` object. All data models are dataclasses; all
+failures derive from `SluiceError` with `code`,
 `http_status`, `url`, `status`, `retryable` and `to_dict()`. The package ships
 `py.typed`. Lower-level modules (`dom`, `selectors`, `readability`, `markdown`,
 `metadata`, `extract`, `chunker`, `fetch`, `robots`, `sitemap`, `urls`, …) are
@@ -254,8 +270,10 @@ curl -s http://127.0.0.1:8765/v1/scrape \
 
 JSON in, `{ "success": true, "data": ... }` out, `camelCase` and `snake_case`
 accepted, strict validation, 2 MiB body limit, CORS headers and optional
-bearer/`X-API-Key` auth. Binds to `127.0.0.1` by default. Full details in the
-[REST API guide](docs/rest-api.md).
+bearer/`X-API-Key` auth. Scrape, extract, search, batch, crawl and KB-index
+requests accept `escalate` (`auto|never|browser|cloud`) and `maxEscalations`;
+scraped documents report `escalation` tier, reason and budget. Binds to
+`127.0.0.1` by default. Full details in the [REST API guide](docs/rest-api.md).
 
 ### MCP server
 
@@ -284,9 +302,11 @@ bearer/`X-API-Key` auth. Binds to `127.0.0.1` by default. Full details in the
 | `sluice_kb_search` | BM25 search over the local knowledge base |
 
 Indexed documents are exposed as `sluice://kb/<doc_id>` resources for
-`resources/list` and `resources/read`. Tool failures come back as
-`isError: true` with a readable `{error, code}` payload; long results are
-truncated at 400,000 characters. Host configuration for Claude, Cursor and Codex
+`resources/list` and `resources/read`. Scraping tools accept `escalate` and
+`max_escalations`, and crawl pages plus scrape JSON results report per-document
+`escalation` details. Tool failures come back as `isError: true` with a
+readable `{error, code}` payload; long results are truncated at 400,000
+characters. Host configuration for Claude, Cursor and Codex
 is in the [MCP guide](docs/mcp.md); [mcp_stdio_client.py](examples/mcp_stdio_client.py)
 is a complete standard-library client you can run offline.
 
@@ -298,9 +318,9 @@ is a complete standard-library client you can run offline.
 
 Four interfaces — CLI, REST, MCP and Python SDK — all call one `Sluice` client,
 which composes the engine (scrape, crawl, map, extract, search, batch, knowledge
-base) over a set of core primitives (HTTP fetcher with retries and cache,
-robots + sitemaps, tolerant DOM + CSS selectors, readability, Markdown,
-metadata, chunker) and a single SQLite store.
+base, adaptive escalation) over a set of core primitives (HTTP fetcher with
+retries and cache, robots + sitemaps, tolerant DOM + CSS selectors, readability,
+Markdown, metadata, chunker) and a single SQLite store.
 
 ```text
 src/sluice/
@@ -308,7 +328,8 @@ src/sluice/
   client.py       Sluice — the high-level client that ties it together
   server.py       REST API (ThreadingHTTPServer), OpenAPI, landing page, auth
   mcp.py          MCP stdio server: 7 tools, KB resources, JSON-RPC 2.0
-  scrape.py       page → Document orchestration
+  scrape.py       page → Document orchestration, fast path + escalation
+  escalation.py   unfinished-page detection, browser/cloud renderers, site memory, budgets
   crawl.py        concurrent breadth-first crawler + job persistence
   map.py          sitemap/link/URL discovery
   batch.py        bounded concurrent batch scraping
@@ -324,7 +345,7 @@ src/sluice/
   metadata.py     title/meta/Open Graph/Twitter/JSON-LD extraction
   chunker.py      heading-aware overlapping chunking
   kb.py           indexing and BM25 search helpers
-  store.py        SQLite: HTTP cache, jobs, documents, chunks, FTS5
+  store.py        SQLite: HTTP cache, jobs, documents, chunks, FTS5, escalation memory
   urls.py         URL coercion, normalisation, scope and regex filters
   config.py       layered TOML + environment configuration
   models.py       dataclasses shared by every interface
@@ -366,7 +387,7 @@ with retrieval**.
 | Runtime | Python ≥ 3.11, **zero dependencies** | Node/TypeScript stack (self-host includes browser services) | Python + third-party packages |
 | Data location | Local SQLite (`~/.sluice/sluice.db`) | Firecrawl cloud or your infrastructure | Anywhere |
 | API key required | No (optional for Brave, LLM, REST auth) | Yes for hosted | No |
-| JS-rendered pages | Not supported (no browser) | Yes | No |
+| JS-rendered pages | Optional adaptive escalation: local headless browser if installed, or configured cloud renderer; fast path stays browser-free | Yes | No |
 | Scrape → Markdown | Yes, main-content extraction + frontmatter | Yes | Manual |
 | Crawl / map | Yes, robots-aware, persistent jobs | Yes | Manual |
 | Structured extraction | Keyless schema language + optional LLM | LLM-based extract | Manual |
@@ -376,8 +397,9 @@ with retrieval**.
 | Cost | Free, MIT | Usage-based / infra cost | Free + your time |
 
 Choose Sluice when you want clean web context locally with no dependencies and
-built-in search. Choose a browser-based service when JavaScript rendering is
-non-negotiable. See the [FAQ](docs/faq.md#how-is-it-different-from-firecrawl-or-a-hosted-scraping-api)
+built-in search, and keep adaptive escalation as an opt-in layer for the pages
+that need a real browser or cloud renderer. See the
+[FAQ](docs/faq.md#how-is-it-different-from-firecrawl-or-a-hosted-scraping-api)
 for a longer discussion.
 
 ## Configuration
@@ -405,6 +427,18 @@ engine = "ddg"          # or "brave"
 host = "127.0.0.1"
 port = 8765
 # api_key = "..."       # prefer SLUICE_API_KEY
+
+[escalation]             # optional; fast path is always default
+mode = "auto"            # auto | never | browser | cloud
+max_escalations = 10     # renderer calls per run (crawl/batch/search share one budget)
+memory = true            # remember domains/sections that needed JS
+memory_ttl = 86400.0     # recheck remembered sites after this many seconds
+# browser_command = "msedge"   # custom command; null auto-detects Chromium/Chrome/Edge
+browser_timeout = 30.0
+browser_wait_ms = 2000
+# cloud_endpoint = "https://render.example/v1/scrape"  # Firecrawl-compatible
+# cloud_api_key = "..."                                # prefer SLUICE_CLOUD_API_KEY
+cloud_timeout = 60.0
 ```
 
 `sluice config show` prints the effective settings as JSON with secrets masked.
@@ -413,14 +447,18 @@ Common environment variables: `SLUICE_HOME`, `SLUICE_CONFIG`,
 `SLUICE_LLM_MODEL`, `SLUICE_BRAVE_API_KEY`, `SLUICE_SEARCH_ENGINE`,
 `SLUICE_API_KEY`, `SLUICE_SERVER_HOST`, `SLUICE_SERVER_PORT`, `SLUICE_TIMEOUT`,
 `SLUICE_RETRIES`, `SLUICE_USER_AGENT`, `SLUICE_CACHE_TTL`,
-`SLUICE_RESPECT_ROBOTS`. Full reference: [docs/configuration.md](docs/configuration.md).
+`SLUICE_RESPECT_ROBOTS`, `SLUICE_ESCALATION_MODE`, `SLUICE_MAX_ESCALATIONS`,
+`SLUICE_ESCALATION_MEMORY`, `SLUICE_ESCALATION_MEMORY_TTL`,
+`SLUICE_BROWSER_COMMAND`, `SLUICE_BROWSER_TIMEOUT`, `SLUICE_BROWSER_WAIT_MS`,
+`SLUICE_CLOUD_ENDPOINT`, `SLUICE_CLOUD_API_KEY`, `SLUICE_CLOUD_TIMEOUT`.
+Full reference: [docs/configuration.md](docs/configuration.md).
 
 ## Repository map
 
 ```text
 sluice/
 ├── src/sluice/          the engine (stdlib only)
-├── tests/               244 offline tests + local fixture website
+├── tests/               285 offline tests + local fixture website
 ├── docs/                user and contributor documentation
 ├── examples/            runnable examples, schemas, benchmark
 ├── assets/brand/        logo kit, halftone plate, banner, brand sheet, terminal, architecture
@@ -440,7 +478,7 @@ sluice/
 ## Testing and quality
 
 ```bash
-python -m pytest                  # 244 tests, no network, ~seconds
+python -m pytest                  # 285 tests, no network, ~seconds
 python -m ruff check src tests    # lint
 python examples/benchmark.py      # reproducible offline benchmark
 python examples/mcp_stdio_client.py
@@ -448,8 +486,10 @@ python examples/mcp_stdio_client.py
 
 - Every test runs against an in-process fixture site serving HTML articles, docs,
   robots.txt, sitemaps, redirects, gzip, flaky endpoints, JSON/text/binary
-  payloads, DuckDuckGo- and Brave-style search routes and an OpenAI-compatible
-  LLM endpoint. No public network is touched.
+  payloads, JavaScript-shell/challenge routes, DuckDuckGo- and Brave-style search
+  routes, an OpenAI-compatible LLM endpoint and a Firecrawl-compatible cloud
+  renderer stub. Browser escalation tests use a fake local subprocess, so no
+  real browser or public network is touched.
 - CI runs lint, tests and a package build on Python 3.11, 3.12, 3.13 and 3.14.
 - The CLI, REST server and MCP server are exercised end to end, including error
   paths, validation limits, auth, cancellation and cache behaviour.
@@ -479,9 +519,11 @@ python examples/mcp_stdio_client.py
 
 ## Limitations (honestly)
 
-- **No JavaScript execution.** Pages rendered client-side are seen as their
-  initial HTML. Use a server-rendered source, the site's JSON endpoints, or a
-  browser-capable tool alongside Sluice.
+- **No bundled browser.** The default fast path never executes JavaScript.
+  Adaptive escalation can invoke a locally installed Chromium-based browser or a
+  configured Firecrawl-compatible cloud endpoint when a page looks unfinished;
+  neither is a runtime dependency, and `--escalate never` keeps Sluice strictly
+  stdlib-fast. Pages behind CAPTCHAs or anti-bot walls may still refuse both.
 - **Single-machine SQLite storage.** Built for developer machines, local agents
   and small services — not distributed crawling at web scale.
 - **Lexical retrieval.** The built-in knowledge base is BM25, not semantic

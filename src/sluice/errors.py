@@ -103,5 +103,14 @@ class LLMError(ExtractionError):
     code = "llm_error"
 
 
+class EscalationError(SluiceError):
+    code = "escalation_error"
+    http_status = 502
+
+
+class EscalationUnavailableError(EscalationError):
+    code = "escalation_unavailable"
+
+
 class StorageError(SluiceError):
     code = "storage_error"

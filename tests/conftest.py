@@ -176,6 +176,70 @@ TINY_HTML = """<!doctype html>
 <html><head><title>Tiny</title></head><body><p>Hi</p></body></html>
 """
 
+JS_SHELL_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>JS Shell</title></head>
+<body><div id="root"></div><script src="/app.js"></script></body></html>
+"""
+
+JS_LOADING_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>JS Loading</title></head>
+<body><div id="app">Loading...</div><script src="/app.js"></script></body></html>
+"""
+
+NOSCRIPT_WALL_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Enable JavaScript</title></head>
+<body>
+<noscript><p>Please enable JavaScript and cookies in your browser to view this page. This application requires JavaScript to run.</p></noscript>
+<div id="root"></div>
+</body></html>
+"""
+
+CHALLENGE_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Just a moment...</title></head>
+<body><h1>Checking your browser before accessing the site</h1><p>Just a moment...</p></body></html>
+"""
+
+
+def _ssr_docs_index(base: str) -> str:
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>App Docs</title></head>
+<body>
+<main>
+<h1>App Docs</h1>
+<p>This documentation section is rendered on the server and links to every guide page.</p>
+<ul><li><a href="{base}/app/docs/page1">Page One</a></li><li><a href="{base}/app/docs/page2">Page Two</a></li></ul>
+</main>
+</body></html>
+"""
+
+
+def _ssr_docs_page(base: str, name: str) -> str:
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>App Docs — {name}</title></head>
+<body>
+<main>
+<h1>{name}</h1>
+<p>This server-rendered documentation page has plenty of useful words so the fast path can return it immediately without any browser rendering.</p>
+<p>Continue to the <a href="{base}/app/docs/page2">next page</a> or return to the <a href="{base}/app/docs/">docs index</a>.</p>
+</main>
+</body></html>
+"""
+
+
+def _cloud_rendered_html(url: str) -> str:
+    path = urlsplit(url).path or "/"
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Rendered {path}</title></head>
+<body>
+<main>
+<h1>Rendered page for {path}</h1>
+<p>This content was produced by the cloud renderer after JavaScript execution completed on the page.</p>
+<p>It contains plenty of words, headings and links so Sluice can extract clean Markdown and metadata from it.</p>
+<p><a href="/article">Related article</a> and <a href="/docs/">documentation</a>.</p>
+</main>
+</body></html>
+"""
+
 DDG_HTML_TEMPLATE = """<!doctype html>
 <html><head><title>DuckDuckGo</title></head><body>
 <div class="results">
@@ -202,6 +266,8 @@ class SiteState:
         self.flaky_hits = 0
         self.requests: list[tuple[str, str]] = []
         self.llm_requests: list[dict[str, Any]] = []
+        self.cloud_requests: list[dict[str, Any]] = []
+        self.spa_ssr = True
         self.last_headers: dict[str, str] = {}
 
 
@@ -219,6 +285,8 @@ class SiteServer:
         self.state.flaky_hits = 0
         self.state.requests.clear()
         self.state.llm_requests.clear()
+        self.state.cloud_requests.clear()
+        self.state.spa_ssr = True
         self.state.last_headers.clear()
 
 
@@ -304,6 +372,31 @@ def _make_handler(state: SiteState) -> type[BaseHTTPRequestHandler]:
                 self._send(200, b"%PDF-1.4 fake binary content", "application/pdf")
             elif path == "/tiny":
                 self._html(TINY_HTML)
+            elif path == "/js-shell":
+                self._html(JS_SHELL_HTML)
+            elif path == "/js-loading":
+                self._html(JS_LOADING_HTML)
+            elif path == "/noscript":
+                self._html(NOSCRIPT_WALL_HTML)
+            elif path == "/challenge":
+                self._html(CHALLENGE_HTML)
+            elif path == "/cloud-md":
+                self._html(JS_SHELL_HTML)
+            elif path == "/app/docs/":
+                if state.spa_ssr:
+                    self._html(_ssr_docs_index(base))
+                else:
+                    self._html(JS_SHELL_HTML)
+            elif path == "/app/docs/page1":
+                if state.spa_ssr:
+                    self._html(_ssr_docs_page(base, "Page One"))
+                else:
+                    self._html(JS_SHELL_HTML)
+            elif path == "/app/docs/page2":
+                if state.spa_ssr:
+                    self._html(_ssr_docs_page(base, "Page Two"))
+                else:
+                    self._html(JS_SHELL_HTML)
             elif path == "/robots.txt":
                 robots = (
                     "User-agent: *\n"
@@ -390,6 +483,43 @@ def _make_handler(state: SiteState) -> type[BaseHTTPRequestHandler]:
                     self._send(401, b'{"error":"bad key"}', "application/json")
                     return
                 body = {"choices": [{"message": {"content": "not json at all"}}]}
+                self._send(200, json.dumps(body).encode("utf-8"), "application/json")
+            elif self.path == "/cloud/fail":
+                self._send(500, b'{"error":"renderer exploded"}', "application/json")
+            elif self.path == "/cloud/render":
+                if self.headers.get("Authorization") != "Bearer test-cloud-key":
+                    self._send(401, b'{"error":"unauthorized"}', "application/json")
+                    return
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except ValueError:
+                    self._send(400, b'{"error":"bad json"}', "application/json")
+                    return
+                state.cloud_requests.append(
+                    {
+                        "url": payload.get("url"),
+                        "formats": payload.get("formats"),
+                        "authorization": self.headers.get("Authorization"),
+                    }
+                )
+                target = str(payload.get("url") or "")
+                if "/cloud-md" in target:
+                    body = {
+                        "success": True,
+                        "data": {
+                            "markdown": "# Rendered Markdown\n\nThis cloud renderer returned Markdown only, with enough words to be clearly complete content.",
+                            "metadata": {"url": target},
+                        },
+                    }
+                else:
+                    body = {
+                        "success": True,
+                        "data": {
+                            "html": _cloud_rendered_html(target),
+                            "markdown": f"# Rendered page for {urlsplit(target).path or '/'}",
+                            "metadata": {"url": target},
+                        },
+                    }
                 self._send(200, json.dumps(body).encode("utf-8"), "application/json")
             else:
                 self._send(404, b'{"error":"not found"}', "application/json")

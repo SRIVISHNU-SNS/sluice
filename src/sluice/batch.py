@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .errors import SluiceError
+from .escalation import summarize_escalations
 from .models import BatchResult, CrawlError, Document
 from .scrape import Scraper
 
@@ -46,5 +47,7 @@ def scrape_batch(
             result.results.append(outcome)
         else:
             result.errors.append(outcome)
+    documents = [doc for doc in result.results if isinstance(doc, Document)]
+    result.escalation = summarize_escalations(documents, kwargs.get("budget"))
     result.duration_ms = (time.monotonic() - started) * 1000.0
     return result

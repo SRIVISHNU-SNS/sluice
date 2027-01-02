@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ConfigError
+from .escalation import normalize_mode
 from .version import __version__
 
 DEFAULT_USER_AGENT = f"Sluice/{__version__} (+https://github.com/SRIVISHNU-SNS/sluice)"
@@ -58,6 +59,16 @@ class Config:
     server_host: str = "127.0.0.1"
     server_port: int = 8765
     server_api_key: str | None = None
+    escalation_mode: str = "auto"
+    max_escalations: int = 10
+    escalation_memory: bool = True
+    escalation_memory_ttl: float = 86400.0
+    browser_command: str | None = None
+    browser_timeout: float = 30.0
+    browser_wait_ms: int = 2000
+    cloud_endpoint: str | None = None
+    cloud_api_key: str | None = None
+    cloud_timeout: float = 60.0
     config_path: str | None = None
     _env: Mapping[str, str] = field(default_factory=dict, repr=False)
 
@@ -90,6 +101,16 @@ class Config:
             "server_host": self.server_host,
             "server_port": self.server_port,
             "server_api_key": "***" if self.server_api_key else None,
+            "escalation_mode": self.escalation_mode,
+            "max_escalations": self.max_escalations,
+            "escalation_memory": self.escalation_memory,
+            "escalation_memory_ttl": self.escalation_memory_ttl,
+            "browser_command": self.browser_command,
+            "browser_timeout": self.browser_timeout,
+            "browser_wait_ms": self.browser_wait_ms,
+            "cloud_endpoint": self.cloud_endpoint,
+            "cloud_api_key": "***" if self.cloud_api_key else None,
+            "cloud_timeout": self.cloud_timeout,
         }
 
 
@@ -149,6 +170,15 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] | None = 
     llm = data.get("llm", {}) if isinstance(data.get("llm"), dict) else {}
     search = data.get("search", {}) if isinstance(data.get("search"), dict) else {}
     server = data.get("server", {}) if isinstance(data.get("server"), dict) else {}
+    escalation = data.get("escalation", {}) if isinstance(data.get("escalation"), dict) else {}
+
+    browser_command_raw = (
+        env["SLUICE_BROWSER_COMMAND"]
+        if "SLUICE_BROWSER_COMMAND" in env
+        else escalation.get("browser_command")
+    )
+    cloud_endpoint_raw = env.get("SLUICE_CLOUD_ENDPOINT") or escalation.get("cloud_endpoint")
+    cloud_endpoint = str(cloud_endpoint_raw).strip() if cloud_endpoint_raw else None
 
     home_raw = env.get("SLUICE_HOME") or general.get("home")
     if home_raw:
@@ -176,6 +206,29 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] | None = 
         server_host=str(env.get("SLUICE_SERVER_HOST", server.get("host", "127.0.0.1"))),
         server_port=_parse_int(env.get("SLUICE_SERVER_PORT", server.get("port", 8765)), "server_port"),
         server_api_key=env.get("SLUICE_API_KEY") or server.get("api_key"),
+        escalation_mode=normalize_mode(env.get("SLUICE_ESCALATION_MODE", escalation.get("mode", "auto"))),
+        max_escalations=_parse_int(
+            env.get("SLUICE_MAX_ESCALATIONS", escalation.get("max_escalations", 10)), "max_escalations"
+        ),
+        escalation_memory=_parse_bool(
+            env.get("SLUICE_ESCALATION_MEMORY", escalation.get("memory", True)), "escalation_memory"
+        ),
+        escalation_memory_ttl=_parse_float(
+            env.get("SLUICE_ESCALATION_MEMORY_TTL", escalation.get("memory_ttl", 86400.0)),
+            "escalation_memory_ttl",
+        ),
+        browser_command=None if browser_command_raw is None else str(browser_command_raw),
+        browser_timeout=_parse_float(
+            env.get("SLUICE_BROWSER_TIMEOUT", escalation.get("browser_timeout", 30.0)), "browser_timeout"
+        ),
+        browser_wait_ms=_parse_int(
+            env.get("SLUICE_BROWSER_WAIT_MS", escalation.get("browser_wait_ms", 2000)), "browser_wait_ms"
+        ),
+        cloud_endpoint=cloud_endpoint,
+        cloud_api_key=env.get("SLUICE_CLOUD_API_KEY") or escalation.get("cloud_api_key"),
+        cloud_timeout=_parse_float(
+            env.get("SLUICE_CLOUD_TIMEOUT", escalation.get("cloud_timeout", 60.0)), "cloud_timeout"
+        ),
         config_path=str(config_path) if config_path else None,
         _env={},
     )
@@ -185,4 +238,16 @@ def load_config(path: str | Path | None = None, env: Mapping[str, str] | None = 
         raise ConfigError("retries must be zero or greater")
     if not (0 < cfg.server_port < 65536):
         raise ConfigError("server_port must be between 1 and 65535")
+    if cfg.max_escalations < 0:
+        raise ConfigError("max_escalations must be zero or greater")
+    if cfg.escalation_memory_ttl < 0:
+        raise ConfigError("escalation_memory_ttl must be zero or greater")
+    if cfg.browser_timeout <= 0:
+        raise ConfigError("browser_timeout must be greater than zero")
+    if cfg.cloud_timeout <= 0:
+        raise ConfigError("cloud_timeout must be greater than zero")
+    if cfg.browser_wait_ms < 0:
+        raise ConfigError("browser_wait_ms must be zero or greater")
+    if cfg.cloud_endpoint is not None and not cfg.cloud_endpoint.lower().startswith(("http://", "https://")):
+        raise ConfigError("cloud_endpoint must be an http:// or https:// URL")
     return cfg

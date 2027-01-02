@@ -85,9 +85,29 @@ Python API:
 | `unsupported_content` | `UnsupportedContentError` | Binary response (PDF, image, octet-stream, …) |
 | `search_error` | `SearchError` | Empty query, rate limit, engine misconfiguration |
 | `llm_error` | `LLMError` | Missing API key, provider HTTP error, unparseable model output |
+| `escalation_error` | `EscalationError` | Forced browser/cloud render failed, timed out or returned unusable output |
+| `escalation_unavailable` | `EscalationUnavailableError` | Forced tier is not configured or no browser executable was found |
 | `not_found` | `NotFoundError` | Unknown KB document or job id |
 | `storage_error` | `StorageError` | SQLite failure |
 | `sluice_error` | `SluiceError` | Base class for anything else |
+
+### Adaptive escalation options
+
+`scrape`, `crawl`, `extract`, `search`, `batch` and `kb index` accept:
+
+| Option | Description |
+| --- | --- |
+| `--escalate {auto,never,browser,cloud}` | Escalation mode. `auto` (default) uses the fast path first and escalates only on unfinished-page signals; `never` disables detection/renderers; `browser` and `cloud` force that tier for every page |
+| `--max-escalations N` | Maximum renderer attempts per run (`≥ 0`, default from config, 10). `crawl`, `batch` and `search --scrape` share one budget across their pages |
+
+In `auto` mode a successful render is remembered per host and path section in
+SQLite, so repeat scrapes skip the fast path until the memory TTL expires.
+`scrape` prints a one-line `escalation: tier=… reason=…` note to stderr when it
+escalates or attempts a renderer (suppress with `-q`); JSON output always
+contains the full `escalation` object. `config show` prints the effective
+`escalation_*`, `browser_*` and `cloud_*` settings with `cloud_api_key` masked.
+See [configuration.md](configuration.md#adaptive-escalation) for renderer
+details and site memory.
 
 ---
 
@@ -99,6 +119,7 @@ Fetch one URL and turn it into clean Markdown, text, links or metadata.
 sluice scrape URL [--format {markdown,text,links,metadata,json}] [--full]
                   [--respect-robots] [--include-html] [--frontmatter] [--index]
                   [--chunk] [--max-chars N] [--overlap N] [-o FILE]
+                  [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
 | Option | Description |
@@ -113,6 +134,8 @@ sluice scrape URL [--format {markdown,text,links,metadata,json}] [--full]
 | `--max-chars` | Maximum characters per chunk, `≥ 100` (default 1800) |
 | `--overlap` | Chunk overlap in characters, `≥ 0` (default 200; clamped to half of `--max-chars`) |
 | `-o`, `--output FILE` | Write the output to `FILE` (creates parent directories); prints `wrote FILE` to stderr |
+| `--escalate` | Adaptive escalation mode: `auto` (default), `never`, `browser` or `cloud` |
+| `--max-escalations` | Maximum renderer attempts for this scrape (`≥ 0`) |
 
 `--json` is shorthand for `--format json`.
 
@@ -154,13 +177,30 @@ JSON output (`--json`) looks like:
       "charset": "utf-8",
       "source": "html"
     },
+    "escalation": {
+      "mode": "auto",
+      "tier": "fast",
+      "escalated": false,
+      "reason": "fast path (content looks complete)",
+      "signals": [],
+      "tried": [],
+      "memory": "miss",
+      "budget": { "limit": 10, "used": 0, "remaining": 10 },
+      "errors": [],
+      "elapsed_ms": 12.4
+    },
     "chunks": []
   }
 }
 ```
 
 `metadata.source` is `html`, `text`, `json` or `csv`, depending on the
-response content type.
+response content type. `data.escalation` is always present: `tier` is `fast`,
+`browser` or `cloud`, `signals` lists detected unfinished-page signals in order
+(`challenge`, `empty_app_root`, `noscript_wall`, `low_text`), `tried` lists
+renderers attempted, `memory` reports `off`/`disabled`/`miss`/`fresh`/`stale`/
+`hit`/`stored`/`refreshed`/`cleared`, `budget` shows the shared run budget and
+`errors` records per-tier renderer failures.
 
 ---
 
@@ -175,6 +215,7 @@ sluice crawl URL [--max-pages N] [--max-depth N] [--concurrency N]
                  [--allow-subdomains] [--no-robots] [--sitemap] [--full]
                  [--include-html] [--index] [--chunk] [--max-chars N]
                  [--overlap N] [--output DIR]
+                 [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
 | Option | Default | Description |
@@ -193,6 +234,8 @@ sluice crawl URL [--max-pages N] [--max-depth N] [--concurrency N]
 | `--index` | off | Index every crawled page into the local knowledge base |
 | `--chunk` | off | Attach chunks to each page |
 | `--output DIR` | — | Write `NNNN-<slug>.md` files (with frontmatter) plus `index.json` |
+| `--escalate` | config (`auto`) | Adaptive escalation mode (`auto`, `never`, `browser`, `cloud`) |
+| `--max-escalations N` | config (`10`) | Maximum renderer attempts shared by every page in this crawl |
 
 Result shape:
 
@@ -209,8 +252,15 @@ Result shape:
   "created_at": "2027-01-01T12:00:00Z",
   "config": { "max_pages": 20, "max_depth": 2, "respect_robots": true, "…": "…" },
   "errors": [],
+  "escalation": {
+    "escalated": 0,
+    "tiers": { "fast": 7 },
+    "memory_hits": 0,
+    "signals": {},
+    "budget": { "limit": 10, "used": 0, "remaining": 10 }
+  },
   "data": [
-    { "url": "https://docs.example.com/", "depth": 0, "markdown": "# Docs\n…", "text": "…", "links": [], "metadata": {} }
+    { "url": "https://docs.example.com/", "depth": 0, "markdown": "# Docs\n…", "text": "…", "links": [], "metadata": {}, "escalation": { "tier": "fast", "…": "…" } }
   ],
   "files": [{ "url": "https://docs.example.com/", "depth": 0, "file": "0001-index.md" }]
 }
@@ -223,6 +273,9 @@ Result shape:
 - `files` and `index.json` are written only with `--output`.
 - Every crawl is persisted as a job in SQLite; inspect it later with
   `sluice jobs list` / `sluice jobs show <id>`.
+- Each page carries its own `escalation` info; the top-level `escalation` is a
+  run summary with per-tier counts, memory hits, signal counts and the shared
+  budget snapshot.
 - With `--output` and no `--json`, stdout is a one-line summary instead of JSON.
   Add `--json` to get both the files and the JSON payload.
 
@@ -288,6 +341,7 @@ OpenAI-compatible LLM with `--llm`.
 sluice extract URL --schema JSON_OR_FILE [--llm] [--model MODEL]
                    [--llm-key KEY] [--llm-base-url URL] [--full]
                    [--respect-robots] [--data-only]
+                   [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
 | Option | Description |
@@ -300,6 +354,8 @@ sluice extract URL --schema JSON_OR_FILE [--llm] [--model MODEL]
 | `--full` | Rule mode: extract from the whole page instead of main content |
 | `--respect-robots` | Honour `robots.txt` |
 | `--data-only` | Print only the extracted data object |
+| `--escalate` | Adaptive escalation mode (`auto`, `never`, `browser`, `cloud`) |
+| `--max-escalations` | Maximum renderer attempts for this extraction (`≥ 0`) |
 
 Default output:
 
@@ -309,7 +365,8 @@ Default output:
   "url": "https://example.com/article",
   "extraction": "rules",
   "data": { "title": "The Sluice Article", "links": ["https://example.com/docs/install"] },
-  "metadata": { "title": "The Sluice Article", "…": "…" }
+  "metadata": { "title": "The Sluice Article", "…": "…" },
+  "escalation": { "tier": "fast", "reason": "fast path (content looks complete)", "…": "…" }
 }
 ```
 
@@ -332,6 +389,7 @@ scraping each result.
 
 ```text
 sluice search QUERY [--limit N] [--engine {ddg,brave}] [--scrape] [--full] [--respect-robots]
+                    [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
 | Option | Default | Description |
@@ -341,6 +399,8 @@ sluice search QUERY [--limit N] [--engine {ddg,brave}] [--scrape] [--full] [--re
 | `--scrape` | off | Scrape every result. When used, output is **always** JSON |
 | `--full` | — | With `--scrape`, convert whole pages instead of main content |
 | `--respect-robots` | — | With `--scrape`, honour `robots.txt` |
+| `--escalate` | config (`auto`) | With `--scrape`, adaptive escalation mode for result pages |
+| `--max-escalations` | config (`10`) | With `--scrape`, renderer attempts shared by all scraped results |
 
 Human output:
 
@@ -362,8 +422,8 @@ JSON output:
 }
 ```
 
-With `--scrape`, each item also includes `markdown` and `metadata`.
-DuckDuckGo rate limits (HTTP 202/403/429) surface as `search_error` with a hint
+With `--scrape`, each item also includes `markdown`, `metadata` and
+`escalation`. DuckDuckGo rate limits (HTTP 202/403/429) surface as `search_error` with a hint
 to use Brave; individual scrape failures inside `--scrape` are skipped, and
 those results simply have no `markdown` or `metadata` fields.
 
@@ -386,6 +446,7 @@ keep their input order, and failures are collected separately.
 ```text
 sluice batch [URL ...] [--file PATH] [--concurrency N] [--full]
              [--respect-robots] [--include-html] [--index] [--output DIR]
+             [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
 | Option | Description |
@@ -398,6 +459,12 @@ sluice batch [URL ...] [--file PATH] [--concurrency N] [--full]
 | `--include-html` | Include raw HTML in JSON output |
 | `--index` | Index successful results into the knowledge base |
 | `--output DIR` | Write each successful page as `NNNN-<slug>.md` with frontmatter; adds `files` to the JSON |
+| `--escalate` | Adaptive escalation mode (`auto`, `never`, `browser`, `cloud`) |
+| `--max-escalations` | Maximum renderer attempts shared across the batch |
+
+The batch payload adds a top-level `escalation` summary alongside `total`,
+`completed`, `failed`, `duration_ms`, `results` and `errors`; each successful
+`data` object also carries its own `escalation` info.
 
 ```bash
 sluice batch https://example.com https://example.org
@@ -416,6 +483,7 @@ filters work.
 ```bash
 sluice kb index URL [URL ...] [--file PATH]... [--full] [--respect-robots]
                     [--max-chars N] [--overlap N]
+                    [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 sluice kb search QUERY... [--limit N] [--url-filter PREFIX]
 sluice kb list [--limit N] [--offset N]
 sluice kb stats
@@ -427,7 +495,8 @@ sluice kb clear --yes
 - `kb index` accepts URLs and/or local Markdown/text files (`--file` is
   repeatable). Local files are stored under a `file://` URL derived from their
   absolute path; the title is the first `# Heading`, falling back to the file
-  name. Re-indexing the same URL replaces the document's chunks.
+  name. Re-indexing the same URL replaces the document's chunks. URL indexing
+  accepts `--escalate` and `--max-escalations`.
 - `kb search` joins all query words, ranks chunks with BM25, and supports
   `--url-filter` (prefix match). Query terms are always treated as plain words,
   never as FTS syntax. Human output shows rank, score, title, URL, heading path
@@ -493,8 +562,11 @@ sluice config show [--json]
 
 Always prints JSON (also without `--json`): the effective configuration after
 merging defaults, `sluice.toml`, environment variables and flags. Secrets
-(`llm_api_key`, `brave_api_key`, `server_api_key`) are shown as `"***"` when
-set and `null` when unset.
+(`llm_api_key`, `brave_api_key`, `server_api_key`, `cloud_api_key`) are shown as
+`"***"` when set and `null` when unset. Escalation settings appear under
+`escalation_mode`, `max_escalations`, `escalation_memory`,
+`escalation_memory_ttl`, `browser_command`, `browser_timeout`,
+`browser_wait_ms`, `cloud_endpoint`, `cloud_api_key` and `cloud_timeout`.
 
 ---
 

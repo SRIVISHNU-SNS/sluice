@@ -127,6 +127,12 @@ up an agent's context window.
 
 All tools accept a JSON object as `arguments`. Integer arguments outside their
 documented bounds are clamped, not rejected; wrong types produce an error result.
+All page-scraping tools (`sluice_scrape`, `sluice_crawl`, `sluice_extract`,
+`sluice_search`, `sluice_kb_index`) accept the adaptive escalation controls
+`escalate` (`"auto"` | `"never"` | `"browser"` | `"cloud"`) and
+`max_escalations` (integer `≥ 0`). In `auto` mode the fast stdlib path runs
+first; unfinished pages can escalate to a local headless browser and then an
+optional cloud renderer, with site memory and a shared budget per call.
 
 ### `sluice_scrape`
 
@@ -138,6 +144,12 @@ documented bounds are clamped, not rejected; wrong types produce an error result
 | `respect_robots` | bool | `false` | Refuse disallowed URLs |
 | `frontmatter` | bool | `true` | Prepend YAML frontmatter in markdown format |
 | `cache` | bool | client default | Override the HTTP cache for this call |
+| `escalate` | string | config (`auto`) | `auto`, `never`, `browser` or `cloud` |
+| `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
+
+With `format: "json"` the returned `data` includes the full `escalation` object.
+Markdown format returns the rendered Markdown/frontmatter; escalation details
+are not added to the prose.
 
 ### `sluice_crawl`
 
@@ -154,8 +166,13 @@ documented bounds are clamped, not rejected; wrong types produce an error result
 | `exclude_paths` | string[] | `[]` | Regexes |
 | `include_markdown` | bool | `true` | Set `false` to omit page bodies |
 | `index` | bool | `false` | Index crawled pages into the KB |
+| `escalate` | string | config (`auto`) | Adaptive escalation mode for all pages |
+| `max_escalations` | int | config (`10`) | Renderer attempts shared across the crawl |
 
-Result text is JSON: `{ id, status, start_url, completed, failed, pages: [{ url, depth, title, markdown? }], errors: [...] }`.
+Result text is JSON: `{ id, status, start_url, completed, failed, pages: [{ url, depth, title, escalation, markdown? }], errors: [...], escalation? }`.
+Each page carries its own `escalation` object; the optional top-level
+`escalation` is the run summary (`escalated`, `tiers`, `memory_hits`, `signals`,
+`budget`).
 
 ### `sluice_map`
 
@@ -182,8 +199,10 @@ Result text: `{ "count": n, "links": [{ "url", "source", "title?" }] }`.
 | `only_main` | bool | `true` | Rule mode |
 | `respect_robots` | bool | `false` | |
 | `model` | string | config | LLM model name |
+| `escalate` | string | config (`auto`) | Adaptive escalation mode for the source page |
+| `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
 
-Result text: `{ url, extraction: "rules" | "llm", data, model? }`.
+Result text: `{ url, extraction: "rules" | "llm", data, escalation, model? }`.
 
 ### `sluice_search`
 
@@ -193,8 +212,11 @@ Result text: `{ url, extraction: "rules" | "llm", data, model? }`.
 | `limit` | int | `5` | 1–20 |
 | `engine` | `"ddg"` \| `"brave"` | config | |
 | `scrape` | bool | `false` | Scrape each result |
+| `escalate` | string | config (`auto`) | With `scrape`, adaptive escalation mode |
+| `max_escalations` | int | config (`10`) | With `scrape`, renderer attempts shared across results |
 
-Result text: `{ "results": [{ position, title, url, snippet, markdown?, metadata? }] }`.
+Result text: `{ "results": [{ position, title, url, snippet, markdown?, metadata?, escalation? }] }`.
+Scraped results include an `escalation` object.
 
 ### `sluice_kb_index`
 
@@ -203,8 +225,11 @@ Result text: `{ "results": [{ position, title, url, snippet, markdown?, metadata
 | `url` *(required)* | string | — |
 | `only_main` | bool | `true` |
 | `respect_robots` | bool | `false` |
+| `escalate` | string | config (`auto`) |
+| `max_escalations` | int | config (`10`) |
 
-Result text: `{ "document_id", "url", "chunks", "chars" }`.
+Result text: `{ "document_id", "url", "chunks", "chars" }`. Escalation settings
+control how the URL is scraped before indexing.
 
 ### `sluice_kb_search`
 
@@ -270,12 +295,17 @@ python examples/mcp_stdio_client.py
 ## Security and state
 
 - The MCP server shares the configured Sluice home directory (`~/.sluice` by
-  default). Indexed documents and cache persist between agent sessions.
+  default). Indexed documents, cache and adaptive escalation site memory persist
+  between agent sessions.
 - Set `SLUICE_HOME` in the host configuration to give each agent its own state.
 - `sluice mcp` honours `robots.txt` for crawl and map by default; `scrape`,
   `extract` and `kb index` accept `respect_robots: true` when you want it.
 - `sluice_extract` with `llm: true` sends page text to the configured LLM
   provider. Treat web content as untrusted input.
+- Adaptive escalation runs locally by default. If a cloud renderer is configured
+  and triggered (`escalate: "auto"` on an unfinished page, or `"cloud"`), the
+  target URL is sent to `cloud_endpoint` with the optional bearer key. Local
+  browser escalation invokes a locally installed Chromium-based browser.
 - There is no authentication on stdio; the host process already has whatever
   access you give it. Do not expose the stdio transport over a network without a
   proxy that adds authentication.
