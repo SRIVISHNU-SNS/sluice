@@ -50,6 +50,10 @@ small, quality-first project, and items ship when they are tested and documented
       truncation recorded in the receipt. Chunks and KB hits also report tokens.
 - [x] **Configuration** — `sluice.toml`, environment variables, flags,
       constructor overrides, masked secrets.
+- [x] **PyPI distribution** — published as
+      [`sluice-web`](https://pypi.org/project/sluice-web/) with Trusted
+      Publishing (`pip install sluice-web`); the CLI and import name stay
+      `sluice`.
 - [x] **Quality** — 306 offline tests against a local fixture site, ruff, CI on
       Python 3.11–3.14, MIT license, full documentation, runnable examples,
       reproducible benchmark.
@@ -58,8 +62,6 @@ small, quality-first project, and items ship when they are tested and documented
 
 Planned and open for contribution:
 
-- **PyPI publication** — trusted publishing workflow is prepared; release once
-  the API surface has settled.
 - **Escalation controls and renderer extensions** — CLI/REST management for
   site memory (list/clear), custom renderer hooks beyond the built-in browser
   and Firecrawl-compatible cloud tiers, and richer escalation metrics in

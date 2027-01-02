@@ -59,16 +59,20 @@ Yes — Python 3.11 or newer. There are no other runtime requirements.
 
 ## Installation and setup
 
-### Why is `pip install sluice` not working?
+### Why install `sluice-web` instead of `sluice`?
 
-Sluice is not published on PyPI yet. Install from Git:
+The PyPI distribution name `sluice` belongs to an unrelated ZFS snapshot tool.
+This project is published as
+[`sluice-web`](https://pypi.org/project/sluice-web/):
 
 ```bash
-pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"
+pip install sluice-web
 ```
 
-or from a clone with `pip install -e .`. Publishing is on the
-[roadmap](roadmap.md).
+The installed command and Python import are still `sluice` (`sluice version`,
+`from sluice import Sluice`). You can also install from Git or a clone with
+`pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"` or
+`pip install -e .`.
 
 ### `sluice` is not recognised / not on PATH
 

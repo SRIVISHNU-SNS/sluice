@@ -174,7 +174,8 @@ Maintainers only:
 2. Bump `__version__` in `src/sluice/version.py` and `version` in `CITATION.cff`.
 3. Run `python -m pytest` and `python -m ruff check src tests`.
 4. Tag `vX.Y.Z` and push the tag. The release workflow builds the sdist and
-   wheel and publishes to PyPI via trusted publishing.
+   wheel and publishes the `sluice-web` distribution to PyPI via trusted
+   publishing (the command and import name remain `sluice`).
 
 ## Questions
 

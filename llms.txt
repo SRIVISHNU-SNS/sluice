@@ -20,7 +20,7 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 
 ## Quick reference
 
-- Install from source: `pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"` (or `pipx install ...`), or `pip install -e .` in a clone.
+- Install from PyPI: `pip install sluice-web` (the PyPI distribution name is `sluice-web`; the CLI and import stay `sluice`). Also available from Git (`pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"`) or editable from a clone.
 - Scrape: `sluice scrape https://example.com --json`
 - Scrape with escalation control: `sluice scrape https://example.com/app --escalate auto|never|browser|cloud --max-escalations 2`
 - Token-budgeted output and quality receipt: `sluice scrape https://example.com --max-tokens 500 --json` (inspect `.data.receipt` and `.data.tokens`)

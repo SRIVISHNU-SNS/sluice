@@ -3,12 +3,13 @@ requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "sluice"
+name = "sluice-web"
 dynamic = ["version"]
 description = "Local-first web knowledge engine for AI agents: scrape, crawl, map, extract, search and a local BM25 knowledge base. Zero dependencies."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Sri Vishnu" }]
 keywords = [
     "ai-agents",
@@ -27,12 +28,12 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Text Processing :: Markup :: Markdown",
     "Typing :: Typed",

@@ -12,13 +12,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.0] - 2027-01-02
+
+The first public release of Sluice: a complete, local-first web knowledge
+engine in a single zero-dependency Python package. Distributed on PyPI as
+[`sluice-web`](https://pypi.org/project/sluice-web/) (`pip install sluice-web`);
+the CLI and import name are `sluice`.
 
 ### Added
 
-- **Extraction quality receipts and token budgets** — every scraped document
-  now carries a deterministic `receipt` (grade `A`–`F`, confidence, checks,
-  metrics, warnings) and an approximate `tokens` count from the dependency-free
+- **PyPI distribution** — published as `sluice-web` via Trusted Publishing. The
+  `sluice` distribution name on PyPI belongs to an unrelated ZFS tool, while
+  the installed command (`sluice`) and Python import (`import sluice`) stay the
+  same.
+- **Scrape** — HTML → clean Markdown with main-content extraction, boilerplate
+  removal, YAML frontmatter, rich metadata (Open Graph, Twitter cards, JSON-LD,
+  headings, links, images), link extraction, plain text, and heading-aware
+  chunks. Accepts `application/xhtml+xml`, plain text, JSON, CSV; rejects
+  binaries with a typed error.
+- **Quality receipts and token budgets** — every scraped document carries a
+  deterministic `receipt` (grade `A`–`F`, confidence, checks, metrics,
+  warnings) and an approximate `tokens` count from the dependency-free
   `sluice-token-v1` estimator. Receipts surface empty/tiny content, main-content
   fallbacks, full-page conversion, missing structure, encoding replacement
   characters, invalid JSON and truncation. `max_tokens` / `maxTokens` (`1` to
@@ -28,17 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `truncated` in the receipt. Chunks, KB search hits and stored document chunks
   include token counts; OpenAPI documents the `QualityReceipt` and `TokenBudget`
   schemas.
-- **Firecrawl-compatible v2 REST mode** — `/v2/scrape`, `/v2/crawl`,
-  `/v2/map`, `/v2/search` and `/v2/batch/scrape` mirror Firecrawl's v2 request
-  and response shapes so the official SDK can point at `sluice serve`
-  (`Firecrawl(api_url="http://127.0.0.1:8765")`) without code changes. Includes
-  Firecrawl document/metadata aliases (`sourceURL`, `rawHtml`, `linksWithText`,
-  `cacheState`, Open Graph fields, `headings`, `jsonLd`), `formats` planning,
-  crawl status/active/errors/cancel and batch status/errors/cancel endpoints,
-  `sitemap`, domain filters, background jobs with `creditsUsed: 0`, Firecrawl
-  error envelopes, lenient acceptance of cloud-only options with `warning`s,
-  and shared auth when `--api-key` is configured. `/v1/*` routes and behavior
-  are unchanged. Documented with a migration guide in `docs/rest-api.md`.
 - **Adaptive escalation** — the stdlib fast path still runs first and returns
   complete HTML pages with zero renderer overhead. Unfinished pages are detected
   with ordered signals (`challenge`, `empty_app_root`, `noscript_wall`,
@@ -52,51 +55,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`[escalation]`, `SLUICE_ESCALATION_*`, `SLUICE_BROWSER_*`, `SLUICE_CLOUD_*`);
   new `EscalationError` / `EscalationUnavailableError` with codes
   `escalation_error` / `escalation_unavailable`.
-- **Brand identity** — a complete visual kit under `assets/brand/`: the arch mark
-  and outlined lowercase wordmark (fullmark, mark and wordmark in light and
-  reverse), favicon set, GitHub/social avatar, the supplied crimson halftone
-  plate, README banner, social preview card, brand sheet, terminal demo and
-  architecture diagram, with a brand guide in `assets/brand/README.md`.
-- **Static landing page** — `site/` is a self-contained product page with
-  capabilities, interface tabs (CLI, Python SDK, REST, MCP), benchmark figures,
-  architecture and quickstart, using the four-colour palette and self-hosted
-  Geist / Geist Mono subsets under the SIL Open Font License 1.1. Deployed to
-  GitHub Pages by `.github/workflows/pages.yml`.
-- **Documentation headers** — every guide, the README, contributing, security,
-  code of conduct, changelog and examples index opens with the Sluice fullmark.
-
-### Changed
-
-- **REST landing page** — `GET /` on `sluice serve` is now a branded reference
-  page with the palette, full endpoint table, quick-start request, adaptive
-  escalation overview and links to the OpenAPI document.
-- **README and docs** — new banner, palette-matched badges, terminal and
-  architecture graphics, project map, adaptive escalation guides, quality
-  receipt and token-budget reference, and brand section.
-- **Test suite** — expanded from 244 to 306 offline tests, adding escalation,
-  Firecrawl-compatible `/v2` REST, quality receipts and token budgets,
-  configuration, CLI, REST and robots coverage against the local fixture site
-  (including a fake browser subprocess and a cloud-renderer stub).
-
-### Fixed
-
-- **RFC 9309 robots matching** — `robots.txt` parsing now applies the
-  longest-match rule, wildcard and end-anchor semantics, `Allow`/`Disallow`
-  precedence and percent-encoding normalization correctly for crawl and map
-  enforcement.
-
-## [0.1.0] - 2027-01-01
-
-The first public release of Sluice: a complete, local-first web knowledge
-engine in a single zero-dependency Python package.
-
-### Added
-
-- **Scrape** — HTML → clean Markdown with main-content extraction, boilerplate
-  removal, YAML frontmatter, rich metadata (Open Graph, Twitter cards, JSON-LD,
-  headings, links, images), link extraction, plain text, and heading-aware
-  chunks. Accepts `application/xhtml+xml`, plain text, JSON, CSV; rejects
-  binaries with a typed error.
+- **Firecrawl-compatible v2 REST mode** — `/v2/scrape`, `/v2/crawl`,
+  `/v2/map`, `/v2/search` and `/v2/batch/scrape` mirror Firecrawl's v2 request
+  and response shapes so the official SDK can point at `sluice serve`
+  (`Firecrawl(api_url="http://127.0.0.1:8765")`) without code changes. Includes
+  Firecrawl document/metadata aliases (`sourceURL`, `rawHtml`, `linksWithText`,
+  `cacheState`, Open Graph fields, `headings`, `jsonLd`), `formats` planning,
+  crawl status/active/errors/cancel and batch status/errors/cancel endpoints,
+  `sitemap`, domain filters, background jobs with `creditsUsed: 0`, Firecrawl
+  error envelopes, lenient acceptance of cloud-only options with `warning`s,
+  and shared auth when `--api-key` is configured. `/v1/*` routes and behavior
+  are unchanged. Documented with a migration guide in `docs/rest-api.md`.
 - **Crawl** — concurrent breadth-first crawler with depth and page limits,
   regex include/exclude filters, subdomain control, robots.txt and
   `Crawl-delay` support, optional sitemap seeding, progress callbacks,
@@ -138,9 +107,41 @@ engine in a single zero-dependency Python package.
 - **Configuration** — `sluice.toml` (project or `SLUICE_CONFIG`), environment
   variables, and constructor/flag overrides; secrets are masked in
   `sluice config show`.
-- **Quality** — 244 offline tests against a local fixture web server, ruff
+- **Brand identity** — a complete visual kit under `assets/brand/`: the arch mark
+  and outlined lowercase wordmark (fullmark, mark and wordmark in light and
+  reverse), favicon set, GitHub/social avatar, the supplied crimson halftone
+  plate, README banner, social preview card, brand sheet, terminal demo and
+  architecture diagram, with a brand guide in `assets/brand/README.md`.
+- **Static landing page** — `site/` is a self-contained product page with
+  capabilities, interface tabs (CLI, Python SDK, REST, MCP), benchmark figures,
+  architecture and quickstart, using the four-colour palette and self-hosted
+  Geist / Geist Mono subsets under the SIL Open Font License 1.1. Deployed to
+  GitHub Pages by `.github/workflows/pages.yml`.
+- **Documentation headers** — every guide, the README, contributing, security,
+  code of conduct, changelog and examples index opens with the Sluice fullmark.
+- **Quality** — 306 offline tests against a local fixture web server, ruff
   linting, GitHub Actions CI on Python 3.11 – 3.14, MIT license, and complete
   documentation plus runnable examples.
 
-[Unreleased]: https://github.com/SRIVISHNU-SNS/sluice/compare/v0.1.0...HEAD
+### Changed
+
+- **REST landing page** — `GET /` on `sluice serve` is now a branded reference
+  page with the palette, full endpoint table, quick-start request, adaptive
+  escalation overview and links to the OpenAPI document.
+- **README and docs** — new banner, palette-matched badges, terminal and
+  architecture graphics, project map, adaptive escalation guides, quality
+  receipt and token-budget reference, PyPI installation instructions, and brand
+  section.
+- **Test suite** — expanded from 244 to 306 offline tests, adding escalation,
+  Firecrawl-compatible `/v2` REST, quality receipts and token budgets,
+  configuration, CLI, REST and robots coverage against the local fixture site
+  (including a fake browser subprocess and a cloud-renderer stub).
+
+### Fixed
+
+- **RFC 9309 robots matching** — `robots.txt` parsing now applies the
+  longest-match rule, wildcard and end-anchor semantics, `Allow`/`Disallow`
+  precedence and percent-encoding normalization correctly for crawl and map
+  enforcement.
+
 [0.1.0]: https://github.com/SRIVISHNU-SNS/sluice/releases/tag/v0.1.0

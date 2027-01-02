@@ -13,17 +13,21 @@ paths need an API key.
 
 ## Install
 
-Sluice is not yet on PyPI (see the [roadmap](roadmap.md)). Install it from source
-or straight from Git:
+Sluice is published on PyPI as
+[`sluice-web`](https://pypi.org/project/sluice-web/) (the `sluice` distribution
+name belongs to an unrelated ZFS tool). The CLI and import name stay `sluice`.
 
 ```bash
-# Option A: pip from Git
-pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"
+# Option A: install from PyPI
+pip install sluice-web
 
 # Option B: isolated CLI install
-pipx install "git+https://github.com/SRIVISHNU-SNS/sluice.git"
+pipx install sluice-web
 
-# Option C: clone and editable install (for development)
+# Option C: install from Git
+pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"
+
+# Option D: clone and editable install (for development)
 git clone https://github.com/SRIVISHNU-SNS/sluice.git
 cd sluice
 pip install -e ".[dev]"

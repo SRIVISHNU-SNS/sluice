@@ -4,7 +4,7 @@ name: Release
 #
 # Publishing to PyPI uses Trusted Publishing (OIDC), so no API tokens are stored
 # in the repository. Before the first release, configure a trusted publisher on
-# PyPI for:
+# PyPI for the `sluice-web` project:
 #   owner: SRIVISHNU-SNS, repository: sluice, workflow: release.yml,
 #   environment: pypi
 # and create an environment named "pypi" in the repository settings.
@@ -63,7 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/sluice/
+      url: https://pypi.org/project/sluice-web/
     permissions:
       id-token: write
     steps:

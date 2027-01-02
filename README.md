@@ -109,12 +109,17 @@ context** — not as a bill, a rate-limited API key or a data-sharing agreement.
 
 ## Quickstart
 
-Sluice requires **Python 3.11+** and nothing else. It is not yet on PyPI
-([roadmap](docs/roadmap.md)); install from Git or source:
+Sluice requires **Python 3.11+** and nothing else. Install it from PyPI as
+[`sluice-web`](https://pypi.org/project/sluice-web/) — the `sluice` distribution
+name on PyPI belongs to an unrelated ZFS tool, while the CLI and import name
+stay `sluice`.
 
 ```bash
-# Install from Git
-pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"
+# Install from PyPI
+pip install sluice-web
+
+# Or isolated CLI install
+pipx install sluice-web
 
 # Or clone and install editable for development
 git clone https://github.com/SRIVISHNU-SNS/sluice.git
