@@ -141,6 +141,8 @@ class SearchClient:
                 result.markdown = doc.markdown
                 result.metadata = doc.metadata
                 result.escalation = doc.escalation.to_dict()
+                result.tokens = doc.tokens
+                result.receipt = doc.receipt
         return results
 
     def _search_ddg(self, query: str, limit: int) -> list[dict[str, Any]]:

@@ -6,6 +6,7 @@ import hashlib
 import re
 
 from .models import Chunk
+from .quality import estimate_tokens
 
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
@@ -130,6 +131,7 @@ def chunk_markdown(
                     heading_path=list(heading_path),
                     text=piece,
                     chars=len(piece),
+                    tokens=estimate_tokens(piece),
                 )
             )
             index += 1

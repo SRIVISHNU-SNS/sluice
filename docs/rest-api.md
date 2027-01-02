@@ -53,6 +53,13 @@ lists the bearer security scheme when an API key is configured.
   - `maxEscalations` / `max_escalations`: integer `≥ 0`; caps renderer attempts
     for the request/run (crawl, batch and scraped search share one budget).
   Invalid modes or budgets return `400 invalid_request`.
+- **Quality receipts and token budgets** are available on `/v1/scrape`,
+  `/v1/crawl`, `/v1/search`, `/v1/extract`, `/v1/batch` and their `/v2/*`
+  equivalents:
+  - Every scraped document includes `tokens` and a deterministic `receipt`
+    (see [Quality receipts and token budgets](#quality-receipts-and-token-budgets)).
+  - `maxTokens` / `max_tokens`: integer `1`–`1,000,000`; caps Markdown and text
+    output. Invalid values return `400 invalid_request`.
 
 ### Response envelopes
 
@@ -74,6 +81,89 @@ errors, elapsed_ms); finished crawl jobs and batches also carry a top-level
 The `/v2/*` routes are **Firecrawl-compatible** and use Firecrawl's response
 and error envelopes instead; see [Firecrawl-compatible `/v2`](#firecrawl-compatible-v2)
 below.
+
+### Quality receipts and token budgets
+
+Every scraped document — from `/v1/scrape`, `/v1/crawl` pages, `/v1/batch`
+successes, scraped `/v1/search` items, `/v1/extract`, and their `/v2/*`
+equivalents — includes:
+
+- `tokens`: approximate token count of `markdown` using the deterministic
+  `sluice-token-v1` estimator. Empty or whitespace-only text is `0`; CJK
+  characters count as one token each; other characters are estimated at four
+  characters per token (`ceil(chars / 4)`). This is a budgeting heuristic, not a
+  model tokenizer.
+- `receipt`: a deterministic extraction-quality report:
+
+  ```json
+  {
+    "grade": "A",
+    "confidence": 0.99,
+    "checks": [
+      { "name": "content", "status": "pass", "detail": "48 word(s) of readable text" },
+      { "name": "main_content", "status": "pass", "detail": "Main-content container selected with readability scoring" },
+      { "name": "boilerplate", "status": "pass", "detail": "Removed 42% of full-page text during main-content extraction" },
+      { "name": "structure", "status": "pass", "detail": "Title=yes; headings=5" },
+      { "name": "encoding", "status": "pass", "detail": "No Unicode replacement characters detected" },
+      { "name": "token_budget", "status": "pass", "detail": "No token limit applied" }
+    ],
+    "metrics": {
+      "words": 48, "markdown_chars": 1024, "text_chars": 860,
+      "tokens": 256, "original_tokens": 256, "max_tokens": null,
+      "truncated": false, "source": "html", "only_main": true,
+      "boilerplate_removed_ratio": 0.42, "title": true, "headings": 5
+    },
+    "warnings": [],
+    "token_estimator": "sluice-token-v1",
+    "tokens": 256,
+    "original_tokens": 256,
+    "max_tokens": null,
+    "truncated": false
+  }
+  ```
+
+  `checks` entries have a `name`, `status` (`pass`, `warn` or `fail`) and a
+  human-readable `detail`; non-pass checks also appear in `warnings` as
+  `"<name>: <detail>"`.
+
+  - `content` (always): `fail` for zero words, `warn` below 20 words, else `pass`.
+  - `main_content` (HTML with `onlyMain`): `warn` when extraction fell back to
+    the full document, else `pass`.
+  - `boilerplate` (HTML): `pass` with the removed-text ratio when main content is
+    extracted; `warn` for full-page conversion.
+  - `structure` (HTML): `warn` when the page has no title or headings, else
+    `pass`.
+  - `encoding` (always): `warn` when Unicode replacement characters (`U+FFFD`)
+    appear in the output.
+  - `json_valid` (JSON sources only): `warn` when the response body was not valid
+    JSON.
+  - `token_budget` (always): `warn` when the output was truncated, else `pass`.
+
+  Grades: `F` if any check fails; otherwise `A` with no warnings, `B` with one,
+  `C` with two and `D` with three or more. `confidence` starts at `0.99`,
+  subtracts `0.13` per warning and `0.45` per failure, and is clamped to
+  `0.05`–`0.99` and rounded to two decimals.
+
+**Token budgets.** `maxTokens` / `max_tokens` (integer `1`–`1,000,000`) caps
+Markdown and text output:
+
+- Markdown and plain text are truncated independently to at most the requested
+  estimated token count, preferring whitespace boundaries without ever exceeding
+  the budget.
+- `html` / `rawHtml` is never truncated. `metadata.word_count` is refreshed from
+  the truncated text, chunks are built from the truncated Markdown, and KB
+  indexing from a budgeted scrape stores the truncated Markdown.
+- The receipt records `original_tokens` (pre-truncation Markdown), `tokens`
+  (final Markdown), `max_tokens`, `truncated: true` and a `token_budget` warning.
+  With no budget, `max_tokens` is `null` and `truncated` is `false`.
+- `tokens` and receipt counts describe body Markdown/text; frontmatter added by
+  an interface is not counted.
+- Invalid budgets return `400 invalid_request` (`Field maxTokens must be an
+  integer between 1 and 1000000` in `/v1` error messages, and a Firecrawl error
+  envelope with `code: "invalid_request"` on `/v2`).
+
+Chunks, knowledge-base search hits and stored KB document chunks also expose
+`tokens` for their text, using the same estimator.
 
 Errors always look like this, with an appropriate HTTP status:
 
@@ -149,6 +239,7 @@ Fetch one URL and return Markdown, text, links and metadata.
 | `cacheTtl` / `cache_ttl` | number | client default | Override cache TTL in seconds |
 | `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | `auto`, `never`, `browser` or `cloud` |
 | `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
+| `maxTokens` / `max_tokens` | int | none | 1–1,000,000; truncate Markdown/text to an approximate token budget |
 
 Response:
 
@@ -166,6 +257,8 @@ Response:
       "memory": "miss", "budget": { "limit": 10, "used": 0, "remaining": 10 },
       "errors": [], "elapsed_ms": 12.4
     },
+    "tokens": 256,
+    "receipt": { "grade": "A", "confidence": 0.99, "tokens": 256, "truncated": false, "…": "…" },
     "chunks": []
   }
 }
@@ -196,6 +289,7 @@ Start a breadth-first crawl in a background thread. Returns `202 Accepted`:
 | `index` | bool | `false` | Index every crawled page into the local knowledge base |
 | `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | Adaptive escalation mode for every page |
 | `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempts shared across the crawl (`≥ 0`) |
+| `maxTokens` / `max_tokens` | int | none | 1–1,000,000; truncate each page's Markdown/text to an approximate token budget |
 
 The start URL is always processed even if it does not match `includePaths`;
 discovered URLs must pass the filters. Page-level failures are recorded in
@@ -221,7 +315,8 @@ Poll a crawl job:
 - `status` is `running`, `completed`, `cancelled` or `failed`.
 - While running, `data` and `errors` are empty lists; counters update live.
 - When finished, `data` holds the page objects (same shape as CLI crawl
-  `data` entries, each with `escalation`) and `errors` holds any page failures.
+  `data` entries, each with `escalation`, `tokens` and `receipt`) and `errors`
+  holds any page failures.
 - Finished crawl jobs also include a top-level `escalation` summary
   (`escalated`, `tiers`, `memory_hits`, `signals`, `budget`) copied from the
   stored job result.
@@ -285,9 +380,10 @@ when known.
 | `respectRobots` / `respect_robots` | bool | `false` | With `scrape` |
 | `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | With `scrape` |
 | `maxEscalations` / `max_escalations` | int | config (`10`) | With `scrape`, shared across scraped results |
+| `maxTokens` / `max_tokens` | int | none | With `scrape`; 1–1,000,000; truncates each result's Markdown/text |
 
 Each item in `data` is `{ position, title, url, snippet }` plus `markdown`,
-`metadata` and `escalation` when scraping succeeded. Brave requires `SLUICE_BRAVE_API_KEY`;
+`metadata`, `escalation`, `tokens` and `receipt` when scraping succeeded. Brave requires `SLUICE_BRAVE_API_KEY`;
 DuckDuckGo rate limits surface as `502 search_error` suggesting Brave.
 
 ### `POST /v1/extract`
@@ -302,6 +398,7 @@ DuckDuckGo rate limits surface as `502 search_error` suggesting Brave.
 | `model` | string | config (`gpt-4o-mini`) | LLM model name |
 | `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | Adaptive escalation mode for the source page |
 | `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
+| `maxTokens` / `max_tokens` | int | none | 1–1,000,000; cap the source document's Markdown/text (LLM mode sees the truncated Markdown; rule mode still parses raw HTML) |
 
 Response:
 
@@ -312,7 +409,9 @@ Response:
   "extraction": "rules",
   "data": { "title": "The Sluice Article", "links": ["https://example.com/docs/install"] },
   "metadata": { "title": "The Sluice Article", "…": "…" },
-  "escalation": { "tier": "fast", "reason": "fast path (content looks complete)", "…": "…" }
+  "escalation": { "tier": "fast", "reason": "fast path (content looks complete)", "…": "…" },
+  "tokens": 256,
+  "receipt": { "grade": "A", "confidence": 0.99, "tokens": 256, "truncated": false, "…": "…" }
 }
 ```
 
@@ -333,6 +432,7 @@ object). Rule mode on a non-HTML page returns `415 unsupported_content`.
 | `index` | bool | `false` | Index successful documents into the KB |
 | `escalate` / `escalationMode` / `escalation_mode` | string | config (`auto`) | Adaptive escalation mode |
 | `maxEscalations` / `max_escalations` | int | config (`10`) | Renderer attempts shared across the batch |
+| `maxTokens` / `max_tokens` | int | none | 1–1,000,000; truncate each successful document's Markdown/text |
 
 Successful entries preserve input order. Response:
 
@@ -348,7 +448,7 @@ Successful entries preserve input order. Response:
     "signals": {}, "budget": { "limit": 10, "used": 0, "remaining": 10 }
   },
   "results": [
-    { "success": true, "data": { "markdown": "…", "metadata": {}, "escalation": { "tier": "fast", "…": "…" } } },
+    { "success": true, "data": { "markdown": "…", "metadata": {}, "escalation": { "tier": "fast", "…": "…" }, "tokens": 256, "receipt": { "grade": "A", "…": "…" } } },
     { "success": false, "error": { "code": "http_error", "message": "HTTP 404 …" } }
   ],
   "errors": [ { "url": "https://example.com/missing", "depth": 0, "code": "http_error", "message": "…", "status": 404 } ]
@@ -380,8 +480,9 @@ Re-indexing a URL replaces its chunks.
 | `limit` | int | `8` | 1–100 |
 | `urlFilter` / `url_filter` | string | none | Prefix filter on the document URL |
 
-Returns `{ "success": true, "data": [KBHit…] }`; see
-[knowledge-base.md](knowledge-base.md#searching) for hit fields.
+Returns `{ "success": true, "data": [KBHit…] }`; each hit includes `tokens` for
+its chunk text. See [knowledge-base.md](knowledge-base.md#searching) for hit
+fields.
 
 #### `GET /v1/kb/stats` → `{ "success": true, "stats": { "documents", "chunks", "chars" } }`
 
@@ -433,6 +534,11 @@ doc = client.scrape("https://example.com", formats=["markdown", "links"])
   Sluice's `escalate` / `escalationMode` and `maxEscalations` extensions and
   return `data.escalation` on documents (plus top-level `escalation` on finished
   crawl/batch jobs).
+- **Quality receipts and token budgets.** Converted documents include Sluice's
+  `tokens` and `receipt` fields alongside the Firecrawl fields, and `maxTokens` /
+  `max_tokens` is accepted on `/v2/scrape`, `/v2/crawl`, `/v2/search` and
+  `/v2/batch/scrape` to cap Markdown/text output; see
+  [Quality receipts and token budgets](#quality-receipts-and-token-budgets).
 - **Errors.** v2 failures use `{ "success": false, "error": "<message>",
   "code": "<code>", "details": { ... } }`, with the same stable codes as `/v1`
   (`invalid_request`, `invalid_url`, `not_found`, `conflict`, `unauthorized`,
@@ -455,7 +561,8 @@ Options: `onlyMainContent` (aliases `onlyMain`, `only_main_content`,
 `only_main`), `includeHtml` (adds `html`), `respectRobots`, `cache`/`useCache`,
 `cacheTtl`, `frontmatter`, `index`, `chunk`/`chunks`, `maxChars` (aliases
 `max_chars`, `maxChunkChars`), `overlap`, `escalate`/`escalationMode`,
-`maxEscalations`. Non-empty `actions`, `waitFor > 0`, `includeTags`,
+`maxEscalations`, `maxTokens` (alias `max_tokens`, `1`–`1,000,000`). Non-empty
+`actions`, `waitFor > 0`, `includeTags`,
 `excludeTags`, `onlyCleanContent` and `headers` are accepted with a warning.
 
 Response:
@@ -478,6 +585,8 @@ Response:
       "jsonLd": []
     },
     "escalation": { "tier": "fast", "…": "…" },
+    "tokens": 256,
+    "receipt": { "grade": "A", "confidence": 0.99, "tokens": 256, "truncated": false, "…": "…" },
     "warning": "Unsupported format(s) ignored: screenshot"
   }
 }
@@ -506,8 +615,8 @@ The status URL is absolute, built from the `Host` header and
 (`limit` alias `maxPages`, `maxDiscoveryDepth` alias `maxDepth`, `sitemap` =
 `include|skip|only`, `includePaths`, `excludePaths`, `allowSubdomains` /
 `includeSubdomains`, `concurrency`, `delay`, nested `scrapeOptions`) plus
-Sluice's `useSitemap`, `escalate` and `maxEscalations`.
-`respectRobots` defaults to `true`.
+Sluice's `useSitemap`, `escalate`, `maxEscalations` and `maxTokens` (also
+accepted inside `scrapeOptions`). `respectRobots` defaults to `true`.
 
 `GET /v2/crawl/{id}` returns:
 
@@ -524,7 +633,7 @@ Sluice's `useSitemap`, `escalate` and `maxEscalations`.
   "expiresAt": "2027-01-03T00:00:01Z",
   "duration": 1.234,
   "next": null,
-  "data": [ { "markdown": "…", "metadata": { "sourceURL": "…" }, "escalation": { "…": "…" } } ],
+  "data": [ { "markdown": "…", "metadata": { "sourceURL": "…" }, "escalation": { "…": "…" }, "tokens": 256, "receipt": { "grade": "A", "…": "…" } } ],
   "warning": "…",
   "escalation": { "…": "…" }
 }
@@ -551,7 +660,8 @@ Starts an async batch job (max 200 URLs) and returns HTTP `200`
 `{ "success": true, "id", "url" }`, where `url` is the absolute batch status
 URL. Options accept top-level or nested `scrapeOptions`, `formats`,
 `concurrency` (aliases `maxConcurrency`, `max_concurrency`, default 4, 1–16),
-`ignoreInvalidURLs`, and the same scrape/escalation options as `/v2/scrape`.
+`ignoreInvalidURLs`, and the same scrape/escalation/token-budget options as
+`/v2/scrape` (including `maxTokens` in `scrapeOptions`).
 
 - With `ignoreInvalidURLs: false` (default), any invalid URL rejects the whole
   request with `400 invalid_url` and `details.invalidURLs`.
@@ -613,10 +723,11 @@ includes `formats`. Response:
 ```
 
 Scraped items are Firecrawl documents plus top-level `title`, `description`,
-`url` and `position`. Failed scrapes fall back to the unscraped item and add a
-warning; invalid result URLs are skipped with a warning; positions are
-renumbered `1..n` after filtering. Scraped search results share one escalation
-budget for the request.
+`url` and `position`, including `tokens` and `receipt`. `maxTokens` in
+`scrapeOptions` caps each scraped item's Markdown/text. Failed scrapes fall back
+to the unscraped item and add a warning; invalid result URLs are skipped with a
+warning; positions are renumbered `1..n` after filtering. Scraped search results
+share one escalation budget for the request.
 
 ### Migrating from Firecrawl
 
@@ -636,7 +747,10 @@ budget for the request.
    poll the returned absolute `url`. Crawl cancellation on an already-finished
    job returns `409`, while batch cancellation returns the terminal status with
    HTTP `200`.
-6. `/v1/*` remains Sluice-native and unchanged (`202` crawl start, nested error
+6. Scraped v2 documents add Sluice's `tokens` and `receipt` fields, and
+   `maxTokens` / `max_tokens` budgets Markdown and text output; Firecrawl
+   metadata aliases and envelope shapes are preserved.
+7. `/v1/*` remains Sluice-native and unchanged (`202` crawl start, nested error
    envelope, `data`/`results` shapes). Use `/v2/*` when you need Firecrawl
    wire compatibility.
 
@@ -649,6 +763,9 @@ budget for the request.
 curl -s http://127.0.0.1:8765/v1/scrape \
   -H "Content-Type: application/json" \
   -d '{"url": "https://example.com", "frontmatter": true}'
+curl -s http://127.0.0.1:8765/v1/scrape \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com", "maxTokens": 500}'
 curl -s http://127.0.0.1:8765/v1/scrape \
   -H "Content-Type: application/json" \
   -d '{"url": "https://example.com/app", "escalate": "never", "maxEscalations": 0}'

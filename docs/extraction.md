@@ -38,12 +38,22 @@ The response from the CLI, REST API and SDK is:
   "url": "https://example.com/article",
   "extraction": "rules",
   "data": { "title": "The Sluice Article", "links": ["https://example.com/docs/install"] },
-  "metadata": { "title": "The Sluice Article", "description": "…", "…": "…" }
+  "metadata": { "title": "The Sluice Article", "description": "…", "…": "…" },
+  "tokens": 256,
+  "receipt": { "grade": "A", "confidence": 0.99, "tokens": 256, "truncated": false, "…": "…" }
 }
 ```
 
 LLM mode sets `"extraction": "llm"` and adds `"model"`. The REST endpoint adds
-`"success": true`.
+`"success": true` and (like the CLI and MCP) also includes `escalation` plus the
+`tokens` and quality `receipt` of the budgeted source document; see
+[rest-api.md](rest-api.md#quality-receipts-and-token-budgets).
+
+All interfaces accept a token budget (`max_tokens` in Python and MCP,
+`maxTokens` / `max_tokens` on REST, `--max-tokens N` on the CLI; integer
+`1`–`1,000,000`). In LLM mode the model sees the truncated Markdown; in rule
+mode extraction still reads the untouched raw HTML, while the returned `tokens`
+and `receipt` describe the budgeted document.
 
 ## Rule mode
 
@@ -247,8 +257,8 @@ result = app.extract(
 ```
 
 MCP: `sluice_extract` with `url`, `schema`, optional `only_main`,
-`respect_robots`. REST: `POST /v1/extract` with `url`, `schema`, optional
-`useLlm` / `llm`, `onlyMain`, `respectRobots`.
+`respect_robots`, `max_tokens`. REST: `POST /v1/extract` with `url`, `schema`,
+optional `useLlm` / `llm`, `onlyMain`, `respectRobots`, `maxTokens`.
 
 ## LLM mode
 

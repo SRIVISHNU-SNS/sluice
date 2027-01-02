@@ -35,6 +35,10 @@ SDK.
 - **Firecrawl-compatible shapes where it helps.** The REST API and CLI use
   `{ "success": true, "data": ... }` envelopes and `camelCase` request fields, so
   much of an existing Firecrawl-style integration maps over with small changes.
+- **Measurable, budgeted output.** Every scraped document carries a deterministic
+  quality receipt (grade, checks, warnings, confidence) and approximate token
+  count; `max_tokens` / `maxTokens` caps Markdown and text across scrape, crawl,
+  search, extract and batch without touching raw HTML.
 
 Sluice does **not** bundle a browser. Its stdlib fast path returns complete HTML
 pages immediately; only when signals suggest an unfinished page does adaptive
@@ -43,7 +47,7 @@ escalation try a local browser or configured cloud renderer. See
 
 ### Is it production-ready?
 
-It is version 0.1.0. The engine is complete, tested with 292 offline tests,
+It is version 0.1.0. The engine is complete, tested with 306 offline tests,
 lint-clean with ruff, and used end-to-end through all four interfaces. It is
 aimed at developer machines, local agents, small internal services and research
 pipelines. See [SECURITY.md](../SECURITY.md) for deployment hardening notes and
@@ -123,6 +127,37 @@ Other causes:
   `raise_for_status=False` in Python or read the error message);
 - the readability pass chose an unusual main-content node. Try `--full` /
   `only_main=False` and compare.
+
+### How do I tell whether extraction was clean?
+
+Every scraped document includes a deterministic `receipt` and an approximate
+`tokens` count. The receipt has a `grade` (`A`–`F`), `confidence`, `checks`
+(`content`, HTML `main_content` / `boilerplate` / `structure`, `encoding`,
+`json_valid` for JSON, and `token_budget`), `metrics`, and human-readable
+`warnings`. Any failed check gives `F`; otherwise warnings lower the grade from
+`A` (none) through `B` (one), `C` (two) and `D` (three or more). Inspect it with:
+
+```bash
+sluice scrape https://example.com/article --json | jq '.data.receipt'
+```
+
+Warnings are hints, not necessarily errors: a deliberately tiny page warns on
+`content`, and `--full` warns on `boilerplate` because nothing was stripped.
+
+### How do I keep output within a token budget?
+
+Pass `max_tokens` in Python, `maxTokens` (or `max_tokens`) on REST, or
+`--max-tokens N` on the CLI for scrape, crawl, search, extract and batch. The
+budget must be an integer from 1 to 1,000,000. Markdown and plain text are
+truncated independently to fit, preferring whitespace boundaries; raw HTML is
+never truncated. The receipt records `original_tokens`, `tokens`, `max_tokens`,
+`truncated: true` and a `token_budget` warning, and `metadata.word_count` is
+recomputed from the truncated text.
+
+Token counts use the deterministic, dependency-free `sluice-token-v1` heuristic
+(CJK characters count as one token, other characters as four per token). It is
+an approximation for budgeting, not a model tokenizer. Chunks, KB search hits
+and stored document chunks also expose `tokens`.
 
 ### What about JavaScript-heavy sites?
 
@@ -271,10 +306,11 @@ default (`SLUICE_USER_AGENT`).
 
 ### Does search scrape results by default?
 
-No. `--scrape` fetches every result page and adds `markdown`, `metadata` and
-`escalation` to each result; individual scrape failures are skipped silently
-(the item simply lacks those fields). `--escalate` and `--max-escalations` apply
-to the scraped pages and share one budget per search call.
+No. `--scrape` fetches every result page and adds `markdown`, `metadata`,
+`escalation`, `tokens` and `receipt` to each result; individual scrape failures
+are skipped silently (the item simply lacks those fields). `--escalate` and
+`--max-escalations` apply to the scraped pages and share one budget per search
+call, and `--max-tokens` caps each scraped result's Markdown and text.
 
 ## Knowledge base
 

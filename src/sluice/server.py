@@ -182,6 +182,7 @@ curl -s http://HOST:PORT/v1/scrape \\
       <p><strong>Firecrawl-compatible <code>/v2</code>.</strong> Point the official Firecrawl SDK at this server with <code>Firecrawl(api_url="http://HOST:PORT")</code>. The <code>/v2/scrape</code>, <code>/v2/crawl</code>, <code>/v2/map</code>, <code>/v2/search</code> and <code>/v2/batch/scrape</code> routes accept Firecrawl request shapes and return Firecrawl-style documents, metadata and error envelopes.</p>
       <p><strong>Local by default.</strong> Binds to <code>127.0.0.1</code>, stores state in one SQLite file, and needs no API key unless you enable auth.</p>
       <p><strong>Adaptive escalation.</strong> A zero-overhead stdlib fast path runs first; JavaScript shells, challenge pages and empty app roots can escalate to a local headless browser or an optional Firecrawl-compatible cloud renderer. Pass <code>escalate</code> and <code>maxEscalations</code> to control it, and inspect <code>data.escalation</code> for the tier and reason.</p>
+      <p><strong>Quality receipts and token budgets.</strong> Every scraped document carries a deterministic <code>receipt</code> (grade, checks, metrics, warnings) and approximate <code>tokens</code> using <code>sluice-token-v1</code>. Pass <code>maxTokens</code> to truncate Markdown/text to a token budget on both <code>/v1</code> and <code>/v2</code> routes.</p>
       <div class="links">
         <a href="/health">/health</a>
         <a href="/v1/openapi.json">OpenAPI</a>
@@ -284,6 +285,17 @@ def _opt_max_escalations(body: dict[str, Any]) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ApiError(400, "invalid_request", "Field maxEscalations must be an integer of at least 0")
+    return value
+
+
+def _opt_max_tokens(body: dict[str, Any]) -> int | None:
+    value = _pick(body, "maxTokens", "max_tokens", default=None)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 1_000_000:
+        raise ApiError(
+            400, "invalid_request", "Field maxTokens must be an integer between 1 and 1000000"
+        )
     return value
 
 
@@ -698,6 +710,7 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             overlap=_opt_int(body, "overlap", default=200, minimum=0, maximum=5000),
             escalate=_opt_escalate(body),
             max_escalations=_opt_max_escalations(body),
+            max_tokens=_opt_max_tokens(body),
         )
         data = doc.to_dict(include_html=include_html or "html" in formats, include_chunks=True)
         if frontmatter:
@@ -739,6 +752,7 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             respect_robots=_opt_bool(body, "respectRobots", "respect_robots", default=False),
             escalate=_opt_escalate(body),
             max_escalations=_opt_max_escalations(body),
+            max_tokens=_opt_max_tokens(body),
         )
         self._json(200, {"success": True, "data": [result.to_dict() for result in results]})
 
@@ -758,6 +772,7 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             model=model,
             escalate=_opt_escalate(body),
             max_escalations=_opt_max_escalations(body),
+            max_tokens=_opt_max_tokens(body),
         )
         payload: dict[str, Any] = {
             "success": True,
@@ -770,6 +785,10 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             payload["escalation"] = result["escalation"]
         if "model" in result:
             payload["model"] = result["model"]
+        if "tokens" in result:
+            payload["tokens"] = result["tokens"]
+        if isinstance(result.get("receipt"), dict):
+            payload["receipt"] = result["receipt"]
         self._json(200, payload)
 
     def _post_batch(self, body: dict[str, Any]) -> None:
@@ -789,6 +808,7 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             index=_opt_bool(body, "index", default=False),
             escalate=_opt_escalate(body),
             max_escalations=_opt_max_escalations(body),
+            max_tokens=_opt_max_tokens(body),
         )
         self._json(200, {"success": True, **result.to_dict(include_html=include_html)})
 
@@ -810,6 +830,7 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             "index": _opt_bool(body, "index", default=False),
             "escalate": _opt_escalate(body),
             "max_escalations": _opt_max_escalations(body),
+            "max_tokens": _opt_max_tokens(body),
         }
         # Reject invalid regexes up-front, before a job is created.
         from .urls import compile_patterns
@@ -857,6 +878,7 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             overlap=opts.overlap,
             escalate=opts.escalate,
             max_escalations=opts.max_escalations,
+            max_tokens=opts.max_tokens,
         )
         data = sluice_doc_to_firecrawl(
             doc,
@@ -1060,6 +1082,8 @@ def openapi_spec(auth_enabled: bool = False) -> dict[str, Any]:
                 "Local-first web knowledge engine for AI agents: scrape, crawl, map, search, extract, "
                 "and a local BM25 knowledge base. Scrape/crawl/batch/extract/search/kb-index accept "
                 "optional escalation controls (escalate: auto|never|browser|cloud, maxEscalations). "
+                "Scrape/crawl/batch/search accept maxTokens and every scraped document carries a "
+                "quality receipt plus approximate sluice-token-v1 token counts. "
                 "Firecrawl-compatible /v2 routes expose scrape, crawl, map, search and batch/scrape."
             ),
         },
@@ -1099,6 +1123,36 @@ def openapi_spec(auth_enabled: bool = False) -> dict[str, Any]:
                         "budget": {"type": "object"},
                         "errors": {"type": "array", "items": {"type": "string"}},
                         "elapsed_ms": {"type": "number"},
+                    },
+                },
+                "QualityReceipt": {
+                    "type": "object",
+                    "description": (
+                        "Deterministic extraction-quality report attached to every scraped document. "
+                        "Token counts use the approximate sluice-token-v1 estimator."
+                    ),
+                    "properties": {
+                        "grade": {"type": "string", "enum": ["A", "B", "C", "D", "F"]},
+                        "confidence": {"type": "number"},
+                        "checks": {"type": "array", "items": {"type": "object"}},
+                        "metrics": {"type": "object"},
+                        "warnings": {"type": "array", "items": {"type": "string"}},
+                        "token_estimator": {"type": "string"},
+                        "tokens": {"type": "integer"},
+                        "original_tokens": {"type": "integer"},
+                        "max_tokens": {"type": "integer", "nullable": True},
+                        "truncated": {"type": "boolean"},
+                    },
+                },
+                "TokenBudget": {
+                    "type": "object",
+                    "description": "Optional approximate output token limit for Markdown and text.",
+                    "properties": {
+                        "maxTokens": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000000,
+                        },
                     },
                 },
             },

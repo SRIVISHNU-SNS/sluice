@@ -600,3 +600,139 @@ def test_interrupted_exit_code(clean_site, cli_home: Path, capsys, monkeypatch: 
     monkeypatch.setitem(cli_module._HANDLERS, "version", boom)
     assert main(["version"]) == 130
     assert "Interrupted" in capsys.readouterr().err
+
+
+def test_cli_max_tokens_flags_and_validation(
+    clean_site, cli_home: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = str(cli_home)
+    article = clean_site.url("/article")
+    code, out, _ = _run(
+        capsys, ["scrape", article, "--home", home, "--no-cache", "--json"]
+    )
+    assert code == 0
+    data = json.loads(out)["data"]
+    assert data["tokens"] > 0 and data["receipt"]["grade"] == "A"
+    assert data["receipt"]["token_estimator"] == "sluice-token-v1"
+
+    code, out, _ = _run(
+        capsys,
+        [
+            "scrape",
+            article,
+            "--home",
+            home,
+            "--no-cache",
+            "--max-tokens",
+            "25",
+            "--chunk",
+            "--json",
+        ],
+    )
+    assert code == 0
+    data = json.loads(out)["data"]
+    assert data["tokens"] <= 25
+    assert data["receipt"]["truncated"] is True and data["receipt"]["max_tokens"] == 25
+    assert data["markdown"].startswith("# The Sluice Article")
+    assert data["chunks"] and all(chunk["tokens"] > 0 for chunk in data["chunks"])
+
+    code, out, _ = _run(
+        capsys,
+        [
+            "crawl",
+            clean_site.url("/"),
+            "--home",
+            home,
+            "--no-cache",
+            "--max-depth",
+            "0",
+            "--max-pages",
+            "1",
+            "--concurrency",
+            "1",
+            "--max-tokens",
+            "20",
+            "--quiet",
+            "--json",
+        ],
+    )
+    assert code == 0
+    payload = json.loads(out)
+    page = payload["data"][0]
+    assert page["tokens"] <= 20
+    assert page["receipt"]["truncated"] is True and page["receipt"]["max_tokens"] == 20
+
+    code, out, _ = _run(
+        capsys,
+        [
+            "extract",
+            article,
+            "--home",
+            home,
+            "--no-cache",
+            "--schema",
+            '{"title": "h1"}',
+            "--max-tokens",
+            "20",
+        ],
+    )
+    assert code == 0
+    extracted = json.loads(out)
+    assert extracted["success"] is True and extracted["data"]["title"] == "The Sluice Article"
+    assert extracted["tokens"] <= 20 and extracted["receipt"]["truncated"] is True
+    assert extracted["receipt"]["max_tokens"] == 20
+
+    def fake_ddg(self, query, limit):
+        return [{"title": "Featured", "url": article, "snippet": "One"}][:limit]
+
+    monkeypatch.setattr(SearchClient, "_search_ddg", fake_ddg)
+    code, out, _ = _run(
+        capsys,
+        [
+            "search",
+            "sluice",
+            "--home",
+            home,
+            "--no-cache",
+            "--scrape",
+            "--limit",
+            "1",
+            "--max-tokens",
+            "20",
+        ],
+    )
+    assert code == 0
+    result = json.loads(out)["data"][0]
+    assert result["tokens"] <= 20
+    assert result["receipt"]["truncated"] is True and result["receipt"]["max_tokens"] == 20
+    assert result["markdown"].startswith("# The Sluice Article")
+
+    code, out, _ = _run(
+        capsys,
+        [
+            "batch",
+            article,
+            "--home",
+            home,
+            "--no-cache",
+            "--concurrency",
+            "1",
+            "--max-tokens",
+            "20",
+        ],
+    )
+    assert code == 0
+    item = json.loads(out)["results"][0]["data"]
+    assert item["tokens"] <= 20
+    assert item["receipt"]["truncated"] is True and item["receipt"]["max_tokens"] == 20
+
+    for argv in (
+        ["scrape", article, "--max-tokens", "0"],
+        ["crawl", clean_site.url("/"), "--max-tokens", "0"],
+        ["extract", article, "--schema", '{"title": "h1"}', "--max-tokens", "0"],
+        ["search", "sluice", "--max-tokens", "0"],
+        ["batch", article, "--max-tokens", "0"],
+        ["scrape", article, "--max-tokens", "1000001"],
+    ):
+        code, _, err = _run(capsys, [*argv, "--home", home, "--no-cache"])
+        assert code == 2 and "--max-tokens" in err, (argv, err)

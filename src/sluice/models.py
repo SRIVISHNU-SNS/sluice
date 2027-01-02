@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Any
 
+from .quality import TOKEN_ESTIMATOR, estimate_tokens
+
 
 def _clean(value: Any) -> Any:
     """Recursively convert dataclasses/lists into JSON-serialisable values."""
@@ -71,6 +73,7 @@ class Chunk:
     heading_path: list[str]
     text: str
     chars: int
+    tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +85,7 @@ class Chunk:
             "heading_path": self.heading_path,
             "text": self.text,
             "chars": self.chars,
+            "tokens": self.tokens if self.tokens else estimate_tokens(self.text),
         }
 
 
@@ -107,6 +111,25 @@ class EscalationInfo:
 
 
 @dataclass
+class QualityReceipt:
+    """Deterministic extraction-quality report attached to every document."""
+
+    grade: str = "A"
+    confidence: float = 0.99
+    checks: list[dict[str, Any]] = field(default_factory=list)
+    metrics: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    token_estimator: str = TOKEN_ESTIMATOR
+    tokens: int = 0
+    original_tokens: int = 0
+    max_tokens: int | None = None
+    truncated: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return _clean(self)
+
+
+@dataclass
 class Document:
     url: str
     final_url: str
@@ -117,6 +140,12 @@ class Document:
     raw_html: str | None = None
     chunks: list[Chunk] | None = None
     escalation: EscalationInfo = field(default_factory=EscalationInfo)
+    receipt: QualityReceipt | None = None
+
+    @property
+    def tokens(self) -> int:
+        """Approximate Markdown token count using ``sluice-token-v1``."""
+        return estimate_tokens(self.markdown)
 
     def to_dict(self, *, include_html: bool = False, include_chunks: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -125,7 +154,10 @@ class Document:
             "links": [link.to_dict() for link in self.links],
             "metadata": self.metadata.to_dict(),
             "escalation": self.escalation.to_dict(),
+            "tokens": self.tokens,
         }
+        if self.receipt is not None:
+            payload["receipt"] = self.receipt.to_dict()
         if include_html and self.raw_html is not None:
             payload["html"] = self.raw_html
         if include_chunks and self.chunks is not None:
@@ -231,6 +263,8 @@ class SearchResult:
     markdown: str | None = None
     metadata: Metadata | None = None
     escalation: dict[str, Any] | None = None
+    tokens: int | None = None
+    receipt: QualityReceipt | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -245,6 +279,10 @@ class SearchResult:
             payload["metadata"] = self.metadata.to_dict()
         if self.escalation is not None:
             payload["escalation"] = self.escalation
+        if self.tokens is not None:
+            payload["tokens"] = self.tokens
+        if self.receipt is not None:
+            payload["receipt"] = self.receipt.to_dict()
         return payload
 
 
@@ -259,6 +297,7 @@ class KBHit:
     text: str
     snippet: str
     score: float
+    tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -271,6 +310,7 @@ class KBHit:
             "text": self.text,
             "snippet": self.snippet,
             "score": round(self.score, 4),
+            "tokens": self.tokens if self.tokens else estimate_tokens(self.text),
         }
 
 

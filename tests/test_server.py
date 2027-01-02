@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from sluice.quality import estimate_tokens
 from sluice.server import create_server, openapi_spec
 
 
@@ -1330,3 +1331,230 @@ def test_v2_auth_and_openapi(clean_site, auth_api: str, api: str) -> None:
     status, _, landing = _call(api, "GET", "/")
     assert status == 200 and b"<title>Sluice API</title>" in landing
     assert b"/v2/scrape" in landing and b"Firecrawl" in landing
+
+
+def test_v1_quality_receipts_and_max_tokens(clean_site, api: str, app) -> None:
+    article = clean_site.url("/article")
+    status, _, payload = _call(api, "POST", "/v1/scrape", {"url": article})
+    assert status == 200
+    data = payload["data"]
+    assert data["tokens"] == estimate_tokens(data["markdown"]) > 0
+    receipt = data["receipt"]
+    assert receipt["grade"] == "A" and receipt["token_estimator"] == "sluice-token-v1"
+    assert [check["name"] for check in receipt["checks"]] == [
+        "content",
+        "main_content",
+        "boilerplate",
+        "structure",
+        "encoding",
+        "token_budget",
+    ]
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v1/scrape",
+        {"url": article, "maxTokens": 25, "includeHtml": True},
+    )
+    assert status == 200
+    data = payload["data"]
+    assert data["tokens"] <= 25 and estimate_tokens(data["text"]) <= 25
+    receipt = data["receipt"]
+    assert receipt["truncated"] is True and receipt["max_tokens"] == 25
+    assert receipt["original_tokens"] > 25
+    assert any(check["name"] == "token_budget" and check["status"] == "warn" for check in receipt["checks"])
+    assert "</html>" in data["html"]
+
+    status, _, payload = _call(
+        api, "POST", "/v1/scrape", {"url": article, "max_tokens": 25}
+    )
+    assert status == 200 and payload["data"]["receipt"]["max_tokens"] == 25
+    assert payload["data"]["tokens"] <= 25
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v1/extract",
+        {"url": article, "schema": {"title": "h1"}, "maxTokens": 20},
+    )
+    assert status == 200
+    assert payload["data"]["title"] == "The Sluice Article"
+    assert payload["tokens"] <= 20
+    assert payload["receipt"]["truncated"] is True and payload["receipt"]["max_tokens"] == 20
+
+    def fake_ddg(query: str, limit: int) -> list[dict[str, str]]:
+        return [{"title": "Featured", "url": article, "snippet": "One"}][:limit]
+
+    app.search_client._search_ddg = fake_ddg  # type: ignore[method-assign]
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v1/search",
+        {"query": "sluice", "limit": 1, "scrape": True, "maxTokens": 20},
+    )
+    assert status == 200
+    item = payload["data"][0]
+    assert item["tokens"] <= 20
+    assert item["receipt"]["truncated"] is True and item["receipt"]["max_tokens"] == 20
+    assert item["markdown"].startswith("# The Sluice Article")
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v1/batch",
+        {"urls": [article, clean_site.url("/plain.txt")], "maxTokens": 20, "concurrency": 1},
+    )
+    assert status == 200 and payload["completed"] == 2
+    first = payload["results"][0]["data"]
+    second = payload["results"][1]["data"]
+    assert first["tokens"] <= 20 and first["receipt"]["truncated"] is True
+    assert first["receipt"]["max_tokens"] == 20
+    assert second["receipt"]["max_tokens"] == 20
+
+    status, _, started = _call(
+        api,
+        "POST",
+        "/v1/crawl",
+        {
+            "url": clean_site.url("/"),
+            "maxPages": 1,
+            "maxDepth": 0,
+            "concurrency": 1,
+            "respectRobots": False,
+            "useSitemap": False,
+            "maxTokens": 20,
+        },
+    )
+    assert status == 202
+    final = _poll_crawl(api, started["id"])
+    assert final["status"] == "completed" and final["completed"] == 1
+    page = final["data"][0]
+    assert page["tokens"] <= 20
+    assert page["receipt"]["truncated"] is True and page["receipt"]["max_tokens"] == 20
+
+    for path, body in (
+        ("/v1/scrape", {"url": article}),
+        ("/v1/extract", {"url": article, "schema": {"title": "h1"}}),
+        ("/v1/search", {"query": "x"}),
+        ("/v1/batch", {"urls": [article]}),
+        ("/v1/crawl", {"url": clean_site.url("/")}),
+    ):
+        for bad in (0, -1, 1_000_001, True, "10"):
+            status, _, payload = _call(api, "POST", path, {**body, "maxTokens": bad})
+            assert status == 400, (path, bad, payload)
+            assert payload["error"]["code"] == "invalid_request"
+            assert "maxTokens" in payload["error"]["message"]
+
+
+def test_v2_quality_receipts_and_max_tokens(clean_site, api: str, app) -> None:
+    article = clean_site.url("/article")
+    status, _, payload = _call(api, "POST", "/v2/scrape", {"url": article})
+    assert status == 200
+    data = payload["data"]
+    assert data["tokens"] == estimate_tokens(data["markdown"]) > 0
+    assert data["receipt"]["grade"] == "A"
+    assert data["receipt"]["tokens"] == data["tokens"]
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/scrape",
+        {"url": article, "maxTokens": 25, "formats": ["markdown", "text", "html"]},
+    )
+    assert status == 200
+    data = payload["data"]
+    assert data["tokens"] <= 25 and estimate_tokens(data["text"]) <= 25
+    receipt = data["receipt"]
+    assert receipt["truncated"] is True and receipt["max_tokens"] == 25
+    assert receipt["original_tokens"] > 25
+    assert "</html>" in data["html"]
+
+    status, _, payload = _call(
+        api, "POST", "/v2/scrape", {"url": article, "max_tokens": 25}
+    )
+    assert status == 200 and payload["data"]["receipt"]["truncated"] is True
+    assert payload["data"]["tokens"] <= 25
+
+    def fake_ddg(query: str, limit: int) -> list[dict[str, str]]:
+        return [{"title": "Featured", "url": article, "snippet": "One"}][:limit]
+
+    app.search_client._search_ddg = fake_ddg  # type: ignore[method-assign]
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/search",
+        {
+            "query": "sluice",
+            "limit": 1,
+            "scrapeOptions": {"formats": ["markdown"], "maxTokens": 20},
+        },
+    )
+    assert status == 200
+    item = payload["data"]["web"][0]
+    assert item["tokens"] <= 20 and item["markdown"].startswith("# The Sluice Article")
+    assert item["receipt"]["truncated"] is True and item["receipt"]["max_tokens"] == 20
+
+    status, _, started = _call(
+        api,
+        "POST",
+        "/v2/crawl",
+        {
+            "url": clean_site.url("/"),
+            "limit": 1,
+            "maxDepth": 0,
+            "concurrency": 1,
+            "sitemap": "skip",
+            "maxTokens": 20,
+        },
+    )
+    assert status == 200
+    final = _poll_v2(api, f"/v2/crawl/{started['id']}")
+    assert final["status"] == "completed" and final["completed"] == 1
+    page = final["data"][0]
+    assert page["tokens"] <= 20
+    assert page["receipt"]["truncated"] is True and page["receipt"]["max_tokens"] == 20
+
+    status, _, started = _call(
+        api,
+        "POST",
+        "/v2/batch/scrape",
+        {
+            "urls": [article],
+            "concurrency": 1,
+            "scrapeOptions": {"formats": ["markdown"], "maxTokens": 20},
+        },
+    )
+    assert status == 200
+    final = _poll_v2(api, f"/v2/batch/scrape/{started['id']}")
+    assert final["status"] == "completed" and final["completed"] == 1
+    batch_item = final["data"][0]
+    assert batch_item["tokens"] <= 20 and batch_item["markdown"].startswith("# The Sluice Article")
+    assert batch_item["receipt"]["truncated"] is True
+    assert batch_item["receipt"]["max_tokens"] == 20
+
+    for path, body in (
+        ("/v2/scrape", {"url": article}),
+        ("/v2/crawl", {"url": clean_site.url("/")}),
+        ("/v2/batch/scrape", {"urls": [article]}),
+        ("/v2/search", {"query": "x", "scrapeOptions": {"formats": ["markdown"]}}),
+    ):
+        for bad in (0, -1, 1_000_001, True, "10"):
+            request = dict(body)
+            if path == "/v2/search":
+                request["scrapeOptions"] = {**body["scrapeOptions"], "maxTokens": bad}
+            else:
+                request["maxTokens"] = bad
+            status, _, payload = _call(api, "POST", path, request)
+            assert status == 400, (path, bad, payload)
+            assert payload["success"] is False and payload["code"] == "invalid_request"
+            assert isinstance(payload["error"], str) and "maxTokens" in payload["error"]
+
+    status, _, spec = _call(api, "GET", "/v1/openapi.json")
+    assert status == 200
+    schemas = spec["components"]["schemas"]
+    assert "QualityReceipt" in schemas and "TokenBudget" in schemas
+    info = spec["info"]["description"]
+    assert "quality receipt" in info and "sluice-token-v1" in info and "maxTokens" in info
+    status, _, landing = _call(api, "GET", "/")
+    assert b"Quality receipts and token budgets" in landing
+    assert b"sluice-token-v1" in landing and b"maxTokens" in landing

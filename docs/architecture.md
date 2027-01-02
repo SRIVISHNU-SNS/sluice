@@ -66,7 +66,8 @@ resulting dataclasses with `to_dict()`.
 | `search.py` | DuckDuckGo HTML and Brave Search clients, result parsing, optional scraping of results |
 | `kb.py` | Knowledge-base facade: document ids, Markdown indexing, safe FTS query building, hit creation |
 | `chunker.py` | Heading-aware section splitting and overlapping window chunking |
-| `models.py` | Dataclasses shared by every layer: `Document`, `EscalationInfo`, `Metadata`, `Link`, `Chunk`, `MapEntry`, `SearchResult`, `CrawlResult`, `CrawlPage`, `CrawlError`, `BatchResult`, `IndexResult`, `KBHit` |
+| `quality.py` | Deterministic extraction-quality receipts (`QualityReceipt` checks, metrics, grading), `sluice-token-v1` token estimator and truncation helpers, `finalize_document` for token budgets |
+| `models.py` | Dataclasses shared by every layer: `Document`, `QualityReceipt`, `EscalationInfo`, `Metadata`, `Link`, `Chunk`, `MapEntry`, `SearchResult`, `CrawlResult`, `CrawlPage`, `CrawlError`, `BatchResult`, `IndexResult`, `KBHit` |
 | `errors.py` | `SluiceError` hierarchy with codes and HTTP statuses |
 | `config.py` | `Config` dataclass and layered `load_config` (defaults → TOML → env) |
 
@@ -108,8 +109,23 @@ url
              │                 budget → local browser → cloud renderer
              │                 → re-check signals → re-parse rendered HTML/markdown
              └─ text/json/xml: decode, normalise newlines, wrap JSON/XML in code fences
-                 └─ models.Document (+ escalation info + optional chunks, optional KB indexing)
+                 └─ quality.finalize_document
+                     ├─ optional truncate_to_tokens (Markdown and text; raw HTML untouched)
+                     ├─ build_receipt → QualityReceipt (checks, metrics, warnings, grade)
+                     └─ models.Document (+ escalation info + tokens/receipt + optional chunks, optional KB indexing)
 ```
+
+### Quality receipts and token budgets
+
+`quality.py` is pure and deterministic: it never calls a tokenizer service or
+third-party package. Scrape captures a `QualityContext` (source type, main-content
+fallback, boilerplate ratio, JSON validity, title/headings) while building each
+`Document`; `finalize_document` then optionally truncates Markdown and plain
+text to `max_tokens` and builds the `QualityReceipt` (checks, metrics,
+warnings, grade, confidence, approximate tokens). The scraper exposes both
+`Document.tokens` and `Document.receipt`; chunks, KB hits and stored KB chunks
+also record approximate token counts. Every interface (CLI, REST `/v1` and
+`/v2`, MCP, Python) passes budgets and serialises the same fields.
 
 ### Adaptive escalation
 

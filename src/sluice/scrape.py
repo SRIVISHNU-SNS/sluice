@@ -29,6 +29,7 @@ from .links import base_href, extract_links
 from .markdown import MarkdownRenderer, plain_text
 from .metadata import extract_metadata
 from .models import Document, EscalationInfo, Link, Metadata
+from .quality import QualityContext, finalize_document, validate_max_tokens
 from .readability import extract_main
 from .robots import RobotsCache
 from .urls import coerce_url, normalize_url
@@ -50,6 +51,7 @@ class ScrapeOptions:
     use_cache: bool | None = None
     cache_ttl: float | None = None
     escalate: str | None = None
+    max_tokens: int | None = None
 
 
 def iso_timestamp(timestamp: float | None = None) -> str:
@@ -95,13 +97,24 @@ def _parse_html_document(
     base = base_href(root, final_url)
     meta = extract_metadata(root, base)
     links = extract_links(root, base)
-    node = extract_main(root).node if only_main else root
+    full_text_chars = len(plain_text(root))
+    used_fallback = False
+    if only_main:
+        main = extract_main(root)
+        node = main.node
+        used_fallback = main.used_fallback
+    else:
+        node = root
     renderer = MarkdownRenderer(base)
     markdown = renderer.render(node)
+    content_fallback = False
     if not markdown.strip():
         # Extremely defensive: fall back to whole-document conversion.
         node = root
         markdown = renderer.render(node)
+        content_fallback = True
+        if only_main:
+            used_fallback = True
     text = plain_text(node)
     word_count = len(_WORD_RE.findall(text))
     metadata = Metadata(
@@ -127,7 +140,7 @@ def _parse_html_document(
         charset=charset,
         source="html",
     )
-    return Document(
+    document = Document(
         url=base_metadata["url"],
         final_url=final_url,
         markdown=markdown,
@@ -136,6 +149,17 @@ def _parse_html_document(
         links=links,
         raw_html=html_text if include_html else None,
     )
+    document._quality_context = QualityContext(  # type: ignore[attr-defined]
+        source="html",
+        only_main=only_main,
+        used_fallback=used_fallback,
+        content_fallback=content_fallback,
+        full_text_chars=full_text_chars,
+        main_text_chars=len(text),
+        title=meta["title"],
+        headings=len(meta["headings"]),
+    )
+    return document
 
 
 class Scraper:
@@ -217,14 +241,17 @@ class Scraper:
             text, charset = decode_html(response.body, content_type)
         text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         links: list[Link] = []
+        json_valid: bool | None = None
         if kind == "text":
             markdown = text
         elif kind == "json":
             try:
                 parsed = json.loads(text)
                 pretty = json.dumps(parsed, indent=2, ensure_ascii=False)
+                json_valid = True
             except (ValueError, TypeError):
                 pretty = text
+                json_valid = False
             markdown = _fenced("json", pretty)
         else:
             markdown = _fenced("xml", text)
@@ -242,6 +269,13 @@ class Scraper:
             text=text,
             links=links,
             raw_html=text if include_html else None,
+        )
+        document._quality_context = QualityContext(  # type: ignore[attr-defined]
+            source=kind,
+            only_main=False,
+            full_text_chars=len(text),
+            main_text_chars=len(text),
+            json_valid=json_valid,
         )
         return document, None
 
@@ -280,7 +314,7 @@ class Scraper:
             charset="utf-8",
             source="text",
         )
-        return Document(
+        document = Document(
             url=normalized,
             final_url=final_url,
             markdown=markdown,
@@ -289,6 +323,13 @@ class Scraper:
             links=[],
             raw_html=None,
         )
+        document._quality_context = QualityContext(  # type: ignore[attr-defined]
+            source="text",
+            only_main=False,
+            full_text_chars=len(markdown),
+            main_text_chars=len(markdown),
+        )
+        return document
 
     def scrape(
         self,
@@ -305,6 +346,7 @@ class Scraper:
         escalate: str | None = None,
         max_escalations: int | None = None,
         budget: EscalationBudget | None = None,
+        max_tokens: int | None = None,
     ) -> Document:
         if options is not None:
             only_main = options.only_main
@@ -314,6 +356,9 @@ class Scraper:
             cache_ttl = options.cache_ttl
             if options.escalate is not None:
                 escalate = options.escalate
+            if options.max_tokens is not None:
+                max_tokens = options.max_tokens
+        max_tokens = validate_max_tokens(max_tokens)
         normalized = normalize_url(coerce_url(url), strip_fragment=True)
 
         if respect_robots and not self.robots.can_fetch(normalized):
@@ -331,6 +376,7 @@ class Scraper:
             info.budget = budget_obj.snapshot()
             info.elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
             document.escalation = info
+            finalize_document(document, max_tokens=max_tokens)
             return document
 
         def fast() -> tuple[Document, str | None]:

@@ -16,6 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Extraction quality receipts and token budgets** — every scraped document
+  now carries a deterministic `receipt` (grade `A`–`F`, confidence, checks,
+  metrics, warnings) and an approximate `tokens` count from the dependency-free
+  `sluice-token-v1` estimator. Receipts surface empty/tiny content, main-content
+  fallbacks, full-page conversion, missing structure, encoding replacement
+  characters, invalid JSON and truncation. `max_tokens` / `maxTokens` (`1` to
+  `1,000,000`) caps Markdown and text independently across scrape, crawl,
+  search, extract and batch (CLI `--max-tokens`, Python, `/v1/*`, `/v2/*` and
+  MCP), leaving raw HTML untouched and recording `original_tokens`, `tokens` and
+  `truncated` in the receipt. Chunks, KB search hits and stored document chunks
+  include token counts; OpenAPI documents the `QualityReceipt` and `TokenBudget`
+  schemas.
 - **Firecrawl-compatible v2 REST mode** — `/v2/scrape`, `/v2/crawl`,
   `/v2/map`, `/v2/search` and `/v2/batch/scrape` mirror Firecrawl's v2 request
   and response shapes so the official SDK can point at `sluice serve`
@@ -59,12 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page with the palette, full endpoint table, quick-start request, adaptive
   escalation overview and links to the OpenAPI document.
 - **README and docs** — new banner, palette-matched badges, terminal and
-  architecture graphics, project map, adaptive escalation guides and brand
-  section.
-- **Test suite** — expanded from 244 to 292 offline tests, adding escalation,
-  Firecrawl-compatible `/v2` REST, configuration, CLI, REST and robots coverage
-  against the local fixture site (including a fake browser subprocess and a
-  cloud-renderer stub).
+  architecture graphics, project map, adaptive escalation guides, quality
+  receipt and token-budget reference, and brand section.
+- **Test suite** — expanded from 244 to 306 offline tests, adding escalation,
+  Firecrawl-compatible `/v2` REST, quality receipts and token budgets,
+  configuration, CLI, REST and robots coverage against the local fixture site
+  (including a fake browser subprocess and a cloud-renderer stub).
 
 ### Fixed
 

@@ -10,7 +10,7 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-7A1218?style=flat&amp;labelColor=1B0709" alt="Python 3.11–3.14"></a>
   <img src="https://img.shields.io/badge/dependencies-zero-7A1218?style=flat&amp;labelColor=1B0709" alt="Zero dependencies">
   <a href="docs/mcp.md"><img src="https://img.shields.io/badge/MCP-stdio%20server-7A1218?style=flat&amp;labelColor=1B0709" alt="MCP server"></a>
-  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-292%20offline%20%C2%B7%20passing-7A1218?style=flat&amp;labelColor=1B0709" alt="292 tests passing"></a>
+  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-306%20offline%20%C2%B7%20passing-7A1218?style=flat&amp;labelColor=1B0709" alt="306 tests passing"></a>
 </p>
 
 <p align="center">
@@ -82,14 +82,21 @@ context** — not as a bill, a rate-limited API key or a data-sharing agreement.
   official SDK can point at `sluice serve` without rewriting code — while
   unknown cloud-only options are accepted leniently with warnings. Your `/v1/*`
   API stays Sluice-native.
+- **Measurable, budgeted output.** Every scraped document carries a
+  deterministic `receipt` (grade, checks, confidence, warnings) and approximate
+  `tokens` using the dependency-free `sluice-token-v1` estimator. Pass
+  `max_tokens` / `maxTokens` to cap Markdown and text across scrape, crawl,
+  search, extract and batch — without touching raw HTML — and see truncation
+  recorded in the receipt.
 - **Batteries included, batteries measurable.** A reproducible offline benchmark
-  and 292 tests against a local fixture website ship with the repo.
+  and 306 tests against a local fixture website ship with the repo.
 
 ## What you get
 
 | Capability | What it does |
 | --- | --- |
 | **Scrape** | URL → clean Markdown (main content extracted, boilerplate removed), frontmatter, plain text, links, metadata (Open Graph, Twitter, JSON-LD, headings), chunks. Handles HTML, XHTML, text, Markdown, CSV, JSON and XML; rejects binaries with a typed error. |
+| **Quality receipts & token budgets** | Deterministic `receipt` (grade A–F, checks, metrics, warnings, confidence) and approximate `tokens` on every scraped document; `max_tokens` / `maxTokens` truncates Markdown/text across scrape, crawl, search, extract and batch and records truncation in the receipt. |
 | **Adaptive escalation** | Fast stdlib path first; unfinished pages (`challenge`, `empty_app_root`, `noscript_wall`, `low_text`) escalate to a local headless Chromium-based browser and then an optional cloud renderer. Modes `auto`/`never`/`browser`/`cloud`, per-run budget, site memory with TTL and always-present `escalation` transparency data. |
 | **Crawl** | Concurrent breadth-first crawling with depth/page limits, regex include/exclude, subdomain control, robots + `Crawl-delay`, sitemap seeding, live progress, cancellation, persistent jobs, Markdown export and optional indexing. |
 | **Map** | Fast URL discovery from `sitemap.xml` (including sitemap indexes) and link graphs, optional deep discovery, search filtering, path filters, robots awareness. |
@@ -141,6 +148,11 @@ that site section so repeat scrapes skip the fast path. Pass `--escalate never`
 to disable it, `--escalate browser|cloud` to force a tier, or read
 `data.escalation` in `--json` output for the tier, reason, signals, budget and
 any renderer errors.
+
+JSON documents also include `tokens` and a deterministic `receipt` (grade,
+checks, warnings, confidence). Add `--max-tokens N` to cap Markdown and text to
+an approximate token budget; truncation is reported in the receipt while raw
+HTML stays intact.
 
 ### 2. Map and crawl a site
 
@@ -246,8 +258,9 @@ with Sluice(home="./state") as app:
 `Sluice` exposes `scrape`, `batch`, `crawl`, `map`, `extract`, `search`,
 `index_url`, `index_document`, `index_markdown`, `kb_search`,
 `escalation_memory` and `clear_escalation_memory`. Scrape, batch, crawl,
-extract, search and index methods accept `escalate` / `max_escalations`, and every
-`Document` carries an `escalation` object. All data models are dataclasses; all
+extract, search and index methods accept `escalate` / `max_escalations`; scrape,
+batch, crawl, extract and search also accept `max_tokens`, and every `Document`
+carries `escalation`, `tokens` and a `receipt`. All data models are dataclasses; all
 failures derive from `SluiceError` with `code`,
 `http_status`, `url`, `status`, `retryable` and `to_dict()`. The package ships
 `py.typed`. Lower-level modules (`dom`, `selectors`, `readability`, `markdown`,
@@ -279,8 +292,10 @@ JSON in, `{ "success": true, "data": ... }` out, `camelCase` and `snake_case`
 accepted, strict validation, 2 MiB body limit, CORS headers and optional
 bearer/`X-API-Key` auth. Scrape, extract, search, batch, crawl and KB-index
 requests accept `escalate` (`auto|never|browser|cloud`) and `maxEscalations`;
-scraped documents report `escalation` tier, reason and budget. Binds to
-`127.0.0.1` by default. Full details in the [REST API guide](docs/rest-api.md).
+scraped documents report `escalation` tier, reason and budget, plus `tokens` and
+a quality `receipt`. Scrape, crawl, extract, search and batch accept
+`maxTokens` to cap Markdown/text output. Binds to `127.0.0.1` by default. Full
+details in the [REST API guide](docs/rest-api.md).
 
 Point the official Firecrawl SDK at the same server with
 `Firecrawl(api_url="http://127.0.0.1:8765", api_key="unused")`; `/v2/*` returns
@@ -318,7 +333,9 @@ error envelopes, accepts cloud-only fields leniently with `warning`, and keeps
 Indexed documents are exposed as `sluice://kb/<doc_id>` resources for
 `resources/list` and `resources/read`. Scraping tools accept `escalate` and
 `max_escalations`, and crawl pages plus scrape JSON results report per-document
-`escalation` details. Tool failures come back as `isError: true` with a
+`escalation` details. `sluice_scrape`, `sluice_crawl`, `sluice_extract` and
+`sluice_search` also accept `max_tokens` and return `tokens`/`receipt` fields in
+JSON results. Tool failures come back as `isError: true` with a
 readable `{error, code}` payload; long results are truncated at 400,000
 characters. Host configuration for Claude, Cursor and Codex
 is in the [MCP guide](docs/mcp.md); [mcp_stdio_client.py](examples/mcp_stdio_client.py)
@@ -357,6 +374,7 @@ src/sluice/
   readability.py  main-content scoring and boilerplate removal
   markdown.py     HTML → Markdown, plain text, YAML frontmatter
   metadata.py     title/meta/Open Graph/Twitter/JSON-LD extraction
+  quality.py      extraction quality receipts, sluice-token-v1 estimator, token-budget truncation
   chunker.py      heading-aware overlapping chunking
   kb.py           indexing and BM25 search helpers
   store.py        SQLite: HTTP cache, jobs, documents, chunks, FTS5, escalation memory
@@ -403,6 +421,7 @@ with retrieval**.
 | API key required | No (optional for Brave, LLM, REST auth) | Yes for hosted | No |
 | JS-rendered pages | Optional adaptive escalation: local headless browser if installed, or configured cloud renderer; fast path stays browser-free | Yes | No |
 | Scrape → Markdown | Yes, main-content extraction + frontmatter | Yes | Manual |
+| Quality receipts & token budgets | Deterministic `receipt` (grade, checks, warnings) + `tokens`; `max_tokens` caps Markdown/text with truncation recorded | No quality receipt or token budgeting | DIY |
 | Crawl / map | Yes, robots-aware, persistent jobs | Yes | Manual |
 | Structured extraction | Keyless schema language + optional LLM | LLM-based extract | Manual |
 | Web search | DuckDuckGo (keyless) / Brave | Search endpoint | No |
@@ -473,7 +492,7 @@ Full reference: [docs/configuration.md](docs/configuration.md).
 ```text
 sluice/
 ├── src/sluice/          the engine (stdlib only)
-├── tests/               292 offline tests + local fixture website
+├── tests/               306 offline tests + local fixture website
 ├── docs/                user and contributor documentation
 ├── examples/            runnable examples, schemas, benchmark
 ├── assets/brand/        logo kit, halftone plate, banner, brand sheet, terminal, architecture
@@ -493,7 +512,7 @@ sluice/
 ## Testing and quality
 
 ```bash
-python -m pytest                  # 292 tests, no network, ~seconds
+python -m pytest                  # 306 tests, no network, ~seconds
 python -m ruff check src tests    # lint
 python examples/benchmark.py      # reproducible offline benchmark
 python examples/mcp_stdio_client.py
@@ -507,7 +526,8 @@ python examples/mcp_stdio_client.py
   real browser or public network is touched.
 - CI runs lint, tests and a package build on Python 3.11, 3.12, 3.13 and 3.14.
 - The CLI, REST server and MCP server are exercised end to end, including error
-  paths, validation limits, auth, cancellation and cache behaviour.
+  paths, validation limits, auth, cancellation and cache behaviour, plus quality
+  receipts, token budgets and truncation across every interface.
 
 ## Documentation
 

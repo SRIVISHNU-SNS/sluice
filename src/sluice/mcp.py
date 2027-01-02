@@ -50,6 +50,12 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Adaptive escalation mode (default auto)",
                 },
                 "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
+                "max_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000,
+                    "description": "Approximate token budget for Markdown and text output",
+                },
             },
             "required": ["url"],
         },
@@ -77,6 +83,12 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Adaptive escalation mode (default auto)",
                 },
                 "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
+                "max_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000,
+                    "description": "Approximate token budget for each page's Markdown and text",
+                },
             },
             "required": ["url"],
         },
@@ -120,6 +132,12 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Adaptive escalation mode (default auto)",
                 },
                 "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
+                "max_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000,
+                    "description": "Approximate token budget for the scraped Markdown and text",
+                },
             },
             "required": ["url", "schema"],
         },
@@ -140,6 +158,12 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Adaptive escalation mode when scraping results",
                 },
                 "max_escalations": {"type": "integer", "minimum": 0, "description": "Maximum escalation renderer calls"},
+                "max_tokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000,
+                    "description": "Approximate token budget for scraped result Markdown and text",
+                },
             },
             "required": ["query"],
         },
@@ -228,6 +252,15 @@ def _opt_max_escalations(args: dict[str, Any]) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError("Argument max_escalations must be an integer of at least 0")
+    return value
+
+
+def _opt_max_tokens(args: dict[str, Any]) -> int | None:
+    value = args.get("max_tokens")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 1_000_000:
+        raise ValueError("Argument max_tokens must be an integer between 1 and 1000000")
     return value
 
 
@@ -395,6 +428,7 @@ class MCPServer:
             cache=cache,
             escalate=_opt_escalate(args),
             max_escalations=_opt_max_escalations(args),
+            max_tokens=_opt_max_tokens(args),
         )
         if fmt == "json":
             return _dumps({"success": True, "data": doc.to_dict()})
@@ -418,6 +452,7 @@ class MCPServer:
             index=_opt_bool(args, "index", False),
             escalate=_opt_escalate(args),
             max_escalations=_opt_max_escalations(args),
+            max_tokens=_opt_max_tokens(args),
         )
         pages = []
         for page in result.pages:
@@ -426,7 +461,10 @@ class MCPServer:
                 "depth": page.depth,
                 "title": page.document.metadata.title,
                 "escalation": page.document.escalation.to_dict(),
+                "tokens": page.document.tokens,
             }
+            if page.document.receipt is not None:
+                item["receipt"] = page.document.receipt.to_dict()
             if include_markdown:
                 item["markdown"] = page.document.markdown
             pages.append(item)
@@ -470,12 +508,17 @@ class MCPServer:
             model=model,
             escalate=_opt_escalate(args),
             max_escalations=_opt_max_escalations(args),
+            max_tokens=_opt_max_tokens(args),
         )
         payload = {"url": result["url"], "extraction": result["extraction"], "data": result["data"]}
         if "escalation" in result:
             payload["escalation"] = result["escalation"]
         if "model" in result:
             payload["model"] = result["model"]
+        if "tokens" in result:
+            payload["tokens"] = result["tokens"]
+        if isinstance(result.get("receipt"), dict):
+            payload["receipt"] = result["receipt"]
         return _dumps(payload)
 
     def _tool_search(self, args: dict[str, Any]) -> str:
@@ -487,6 +530,7 @@ class MCPServer:
             scrape=_opt_bool(args, "scrape", False),
             escalate=_opt_escalate(args),
             max_escalations=_opt_max_escalations(args),
+            max_tokens=_opt_max_tokens(args),
         )
         return _dumps({"results": [result.to_dict() for result in results]})
 

@@ -86,6 +86,7 @@ doc = app.scrape(
     overlap: int = 200,
     escalate: str | None = None,
     max_escalations: int | None = None,
+    max_tokens: int | None = None,
 ) -> Document
 ```
 
@@ -104,6 +105,10 @@ doc = app.scrape(
   per-run renderer budget (`≥ 0`). Invalid modes raise `ConfigError`. Forced
   tiers raise `EscalationError` or `EscalationUnavailableError` on failure;
   `auto` falls back to the fast-path document and records the reason/errors.
+- `max_tokens` caps Markdown and text to approximately that many tokens using
+  `sluice-token-v1` (`1`–`1,000,000`; invalid values raise `ConfigError`). Raw
+  HTML is untouched, `metadata.word_count` is refreshed, chunks are built from
+  the truncated Markdown, and the receipt records the truncation.
 
 `Document` fields:
 
@@ -118,6 +123,8 @@ doc = app.scrape(
 | `raw_html` | `str \| None` | Present when HTML was requested |
 | `chunks` | `list[Chunk] \| None` | Present when chunking was requested |
 | `escalation` | `EscalationInfo` | Always present: tier, reason, signals, memory, budget, errors and timing |
+| `tokens` | `int` | Computed property: approximate Markdown tokens (`sluice-token-v1`) |
+| `receipt` | `QualityReceipt \| None` | Deterministic extraction-quality report attached by the scraper |
 
 `EscalationInfo` fields: `mode` (`auto`/`never`/`browser`/`cloud`), `tier`
 (`fast`/`browser`/`cloud`), `escalated` (`bool`), `reason` (`str`), `signals`
@@ -134,7 +141,38 @@ doc = app.scrape(
 `json` or `csv`).
 
 `doc.to_dict(include_html=False, include_chunks=False)` returns the JSON-ready
-dictionary used by the CLI and REST API.
+dictionary used by the CLI and REST API; it always includes `tokens` and, when
+present, `receipt`.
+
+### Quality receipts and token budgets
+
+`QualityReceipt` is a dataclass with:
+
+| Field | Meaning |
+| --- | --- |
+| `grade` | `A` (no warnings), `B` (one), `C` (two), `D` (three or more), or `F` if any check fails |
+| `confidence` | `0.99` minus `0.13` per warning and `0.45` per failure, clamped to `0.05`–`0.99`, rounded to 2 decimals |
+| `checks` | List of `{name, status, detail}` with status `pass`, `warn` or `fail` |
+| `metrics` | `words`, `markdown_chars`, `text_chars`, `tokens`, `original_tokens`, `max_tokens`, `truncated`, `source`, `only_main`, `boilerplate_removed_ratio`, `title`, `headings` |
+| `warnings` | Non-pass checks formatted as `"<name>: <detail>"` |
+| `token_estimator` | Always `"sluice-token-v1"` |
+| `tokens` | Approximate final Markdown tokens |
+| `original_tokens` | Approximate Markdown tokens before truncation |
+| `max_tokens` | Requested budget, or `None` |
+| `truncated` | Whether Markdown or text was truncated |
+
+Checks cover `content` (fail at zero words, warn below 20), HTML `main_content`
+(warn on full-document fallback), `boilerplate` (pass with removed ratio when
+main content is extracted; warn for full-page conversion), HTML `structure`
+(warn without title or headings), `encoding` (warn on `U+FFFD`), `json_valid`
+for JSON sources, and `token_budget` (warn when truncated).
+
+`sluice-token-v1` is deterministic and dependency-free: empty/whitespace text
+is `0`, each CJK character is one token, and other characters are estimated at
+four per token (`ceil(chars / 4)`). It is a budgeting heuristic, not a model
+tokenizer. Helpers are exported from `sluice` (`TOKEN_ESTIMATOR`,
+`estimate_tokens`, `truncate_to_tokens`) and `sluice.quality`
+(`validate_max_tokens`, `QualityContext`, `build_receipt`, `finalize_document`).
 
 ## `app.batch(urls, ...) -> BatchResult`
 
@@ -153,13 +191,15 @@ result = app.batch(
     overlap: int = 200,
     escalate: str | None = None,
     max_escalations: int | None = None,
+    max_tokens: int | None = None,
 ) -> BatchResult
 ```
 
 `BatchResult` has `results: list[Document]` (successful, in input order),
 `errors: list[CrawlError]`, `duration_ms`, `escalation: dict | None`, and
 properties `total`, `completed`, `failed`. All pages share one escalation budget
-when `max_escalations` is set. `to_dict(include_html=False)` returns
+when `max_escalations` is set, and `max_tokens` applies to every successful
+document. `to_dict(include_html=False)` returns
 `{"total", "completed", "failed", "duration_ms", "results": [{"success": True, "data": …} | {"success": False, "error": …}], "escalation": …}`;
 each successful `data` object also has its own `escalation`.
 
@@ -191,6 +231,7 @@ result = app.crawl(
     should_stop: Callable[[], bool] | None = None,
     escalate: str | None = None,
     max_escalations: int | None = None,
+    max_tokens: int | None = None,
 ) -> CrawlResult
 ```
 
@@ -208,7 +249,8 @@ result = app.crawl(
   stops the crawl.
 - `chunk=True` attaches chunks per page; `index=True` indexes every page.
 - `escalate` and `max_escalations` control adaptive escalation for the crawl;
-  the budget is shared across all crawl workers and pages.
+  the budget is shared across all crawl workers and pages. `max_tokens` applies
+  to each page's Markdown/text and is recorded in its receipt.
 
 `CrawlResult` fields: `id`, `status`, `start_url`, `pages`, `errors`,
 `duration_ms`, `config`, `created_at`, `escalation` (summary dict or `None`);
@@ -260,14 +302,18 @@ result = app.extract(
     llm_timeout: float = 60.0,
     escalate: str | None = None,
     max_escalations: int | None = None,
+    max_tokens: int | None = None,
 ) -> dict[str, Any]
 ```
 
 Returns `{"url", "extraction": "rules" | "llm", "data", "metadata",
-"escalation"}` plus `"model"` in LLM mode. `schema` must be a non-empty dict;
-otherwise `ExtractionError` is raised. Rule mode requires an HTML source. See
-[extraction.md](extraction.md) for the schema language. `escalate` and
-`max_escalations` control how the source page is scraped before extraction.
+"escalation", "tokens", "receipt"}` plus `"model"` in LLM mode. `schema` must be
+a non-empty dict; otherwise `ExtractionError` is raised. Rule mode requires an
+HTML source. See [extraction.md](extraction.md) for the schema language.
+`escalate` and `max_escalations` control how the source page is scraped before
+extraction; `max_tokens` caps the source document's Markdown/text (LLM mode sees
+the truncated Markdown; rule mode still reads the untouched raw HTML) and the
+returned `tokens`/`receipt` describe the budgeted document.
 
 ## `app.search(query, ...) -> list[SearchResult]`
 
@@ -282,15 +328,18 @@ results = app.search(
     respect_robots: bool = False,
     escalate: str | None = None,
     max_escalations: int | None = None,
+    max_tokens: int | None = None,
 ) -> list[SearchResult]
 ```
 
-`SearchResult(position, title, url, snippet, markdown, metadata, escalation)`.
-`limit` is clamped to 1–50. With `scrape=True`, each result's page is scraped;
-failures are skipped and leave `markdown`/`metadata` as `None`. Scraped results
-carry an `escalation` dict, and all scraped results in one call share the
-`max_escalations` budget. Missing Brave keys, rate limits and malformed
-responses raise `SearchError`.
+`SearchResult(position, title, url, snippet, markdown, metadata, escalation,
+tokens, receipt)`. `limit` is clamped to 1–50. With `scrape=True`, each result's
+page is scraped; failures are skipped and leave `markdown`/`metadata` as `None`.
+Scraped results carry `escalation`, `tokens` and `receipt`; unscraped
+`to_dict()` keeps only `position`, `title`, `url` and `snippet`. All scraped
+results in one call share the `max_escalations` budget, and `max_tokens` caps
+each scraped result's Markdown/text. Missing Brave keys, rate limits and
+malformed responses raise `SearchError`.
 
 ## Knowledge base
 
@@ -304,10 +353,12 @@ app.kb_search(query, *, limit=8, url_filter=None) -> list[KBHit]
 
 `IndexResult(document_id, url, chunks, chars)`. Re-indexing a URL replaces the
 previous chunks atomically. `index_url` accepts `escalate` / `max_escalations`
-for scraping the URL before indexing. `KBHit` carries `chunk_id`, `url`,
-`title`, `heading`, `heading_path`, `chunk_index`, `text`, `snippet`, `score`
-and `to_dict()` rounds `score` to four decimals. See
-[knowledge-base.md](knowledge-base.md).
+for scraping the URL before indexing. `Chunk` and `KBHit` carry an approximate
+`tokens` count for their text (also present in storage results). `KBHit` carries
+`chunk_id`, `url`, `title`, `heading`, `heading_path`, `chunk_index`, `text`,
+`snippet`, `score`, `tokens` and `to_dict()` rounds `score` to four decimals.
+When a scrape, crawl, batch or CLI call combines `max_tokens` with indexing, the
+truncated Markdown is indexed. See [knowledge-base.md](knowledge-base.md).
 
 ## Escalation memory
 
@@ -376,6 +427,7 @@ from sluice.extract import extract_structured, llm_extract
 from sluice.chunker import chunk_markdown, split_text
 from sluice.selectors import query, query_all
 from sluice.escalation import detect_escalation_signals, EscalationBudget
+from sluice.quality import TOKEN_ESTIMATOR, estimate_tokens, truncate_to_tokens
 from sluice.robots import parse_robots
 from sluice.sitemap import parse_sitemap
 from sluice.urls import normalize_url, same_site, url_allowed
@@ -406,6 +458,16 @@ Chunking only:
 from sluice.chunker import chunk_markdown
 
 chunks = chunk_markdown("# Title\n\n## Section\n\nSome text.", url="https://example.com", title="Title")
+```
+
+Token budgeting only:
+
+```python
+from sluice.quality import estimate_tokens, truncate_to_tokens
+
+text = "Some long Markdown document …"
+short, truncated = truncate_to_tokens(text, 100)
+print(estimate_tokens(short), truncated)
 ```
 
 ## Recipes
@@ -451,6 +513,15 @@ with Sluice() as app:
     print(batch.completed, batch.failed)
     for error in batch.errors:
         print(error.code, error.url, error.message)
+```
+
+**Budget output for an LLM prompt**
+
+```python
+with Sluice() as app:
+    doc = app.scrape("https://example.com/article", max_tokens=1500)
+    print(doc.tokens, doc.receipt.grade, doc.receipt.truncated)
+    prompt = doc.markdown
 ```
 
 **Run a server programmatically**

@@ -61,8 +61,16 @@ sluice scrape https://example.com --json | jq '.data.metadata'
 
 The JSON document includes `markdown`, `text`, `links`, `metadata` (title,
 description, author, Open Graph, Twitter cards, JSON-LD, headings, word count,
-cache and timing information) and `escalation` (which rendering tier ran, why,
-signals, site-memory state and budget).
+cache and timing information), `escalation` (which rendering tier ran, why,
+signals, site-memory state and budget), `tokens` and a deterministic quality
+`receipt` (grade, checks, warnings, confidence).
+
+Need to fit an LLM context window? Cap Markdown and text to an approximate
+token budget — raw HTML stays intact and the receipt records the truncation:
+
+```bash
+sluice scrape https://example.com --max-tokens 500 --json | jq '.data.receipt'
+```
 
 ### JavaScript-heavy pages (adaptive escalation)
 

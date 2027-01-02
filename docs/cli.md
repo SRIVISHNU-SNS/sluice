@@ -109,6 +109,26 @@ contains the full `escalation` object. `config show` prints the effective
 See [configuration.md](configuration.md#adaptive-escalation) for renderer
 details and site memory.
 
+### Token budgets and quality receipts
+
+`scrape`, `crawl`, `extract`, `search` and `batch` accept `--max-tokens N`
+(integer `1`–`1,000,000`; invalid values exit with code `2`):
+
+- JSON documents include `tokens` and a deterministic `receipt` with `grade`
+  (`A`–`F`), `confidence`, `checks` (`content`, HTML `main_content` /
+  `boilerplate` / `structure`, `encoding`, `json_valid` for JSON and
+  `token_budget`), `metrics`, `warnings`, `token_estimator`, `tokens`,
+  `original_tokens`, `max_tokens` and `truncated`.
+- Token counts use the approximate `sluice-token-v1` heuristic: empty or
+  whitespace text is `0`, CJK characters count as one token each, and other
+  characters are estimated at four per token. It is not a model tokenizer.
+- With `--max-tokens`, Markdown and text are truncated independently to fit the
+  budget (preferring whitespace boundaries); raw HTML is left untouched,
+  `metadata.word_count` is recomputed, chunks are built from the truncated
+  Markdown, and the receipt records `original_tokens`, the final `tokens`,
+  `max_tokens`, `truncated: true` and a `token_budget` warning.
+- Chunks and knowledge-base hits also carry `tokens` for their text.
+
 ---
 
 ## `sluice scrape`
@@ -118,7 +138,7 @@ Fetch one URL and turn it into clean Markdown, text, links or metadata.
 ```text
 sluice scrape URL [--format {markdown,text,links,metadata,json}] [--full]
                   [--respect-robots] [--include-html] [--frontmatter] [--index]
-                  [--chunk] [--max-chars N] [--overlap N] [-o FILE]
+                  [--chunk] [--max-chars N] [--overlap N] [--max-tokens N] [-o FILE]
                   [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
@@ -133,6 +153,7 @@ sluice scrape URL [--format {markdown,text,links,metadata,json}] [--full]
 | `--chunk` | Attach heading-aware chunks (present in JSON output under `data.chunks`) |
 | `--max-chars` | Maximum characters per chunk, `≥ 100` (default 1800) |
 | `--overlap` | Chunk overlap in characters, `≥ 0` (default 200; clamped to half of `--max-chars`) |
+| `--max-tokens N` | Truncate Markdown and text to approximately `N` tokens (`1`–`1,000,000`) and record truncation in the receipt |
 | `-o`, `--output FILE` | Write the output to `FILE` (creates parent directories); prints `wrote FILE` to stderr |
 | `--escalate` | Adaptive escalation mode: `auto` (default), `never`, `browser` or `cloud` |
 | `--max-escalations` | Maximum renderer attempts for this scrape (`≥ 0`) |
@@ -145,6 +166,7 @@ sluice scrape example.com --json --include-html
 sluice scrape https://example.com --frontmatter -o page.md
 sluice scrape https://example.com --format links
 sluice scrape https://example.com --index --chunk --json
+sluice scrape https://example.com --max-tokens 500 --json
 ```
 
 JSON output (`--json`) looks like:
@@ -189,6 +211,19 @@ JSON output (`--json`) looks like:
       "errors": [],
       "elapsed_ms": 12.4
     },
+    "tokens": 256,
+    "receipt": {
+      "grade": "A",
+      "confidence": 0.99,
+      "checks": [ { "name": "content", "status": "pass", "detail": "48 word(s) of readable text" }, { "…": "…" } ],
+      "metrics": { "words": 48, "tokens": 256, "original_tokens": 256, "max_tokens": null, "truncated": false, "…": "…" },
+      "warnings": [],
+      "token_estimator": "sluice-token-v1",
+      "tokens": 256,
+      "original_tokens": 256,
+      "max_tokens": null,
+      "truncated": false
+    },
     "chunks": []
   }
 }
@@ -200,7 +235,9 @@ response content type. `data.escalation` is always present: `tier` is `fast`,
 (`challenge`, `empty_app_root`, `noscript_wall`, `low_text`), `tried` lists
 renderers attempted, `memory` reports `off`/`disabled`/`miss`/`fresh`/`stale`/
 `hit`/`stored`/`refreshed`/`cleared`, `budget` shows the shared run budget and
-`errors` records per-tier renderer failures.
+`errors` records per-tier renderer failures. `tokens` is the approximate
+`sluice-token-v1` count of Markdown, and `receipt` explains extraction quality
+(grade, checks, metrics, warnings, truncation) as described above.
 
 ---
 
@@ -214,7 +251,7 @@ sluice crawl URL [--max-pages N] [--max-depth N] [--concurrency N]
                  [--delay SECONDS] [--include REGEX]... [--exclude REGEX]...
                  [--allow-subdomains] [--no-robots] [--sitemap] [--full]
                  [--include-html] [--index] [--chunk] [--max-chars N]
-                 [--overlap N] [--output DIR]
+                 [--overlap N] [--max-tokens N] [--output DIR]
                  [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
@@ -234,6 +271,7 @@ sluice crawl URL [--max-pages N] [--max-depth N] [--concurrency N]
 | `--index` | off | Index every crawled page into the local knowledge base |
 | `--chunk` | off | Attach chunks to each page |
 | `--output DIR` | — | Write `NNNN-<slug>.md` files (with frontmatter) plus `index.json` |
+| `--max-tokens N` | — | Truncate each page's Markdown and text to approximately `N` tokens (`1`–`1,000,000`) |
 | `--escalate` | config (`auto`) | Adaptive escalation mode (`auto`, `never`, `browser`, `cloud`) |
 | `--max-escalations N` | config (`10`) | Maximum renderer attempts shared by every page in this crawl |
 
@@ -260,7 +298,7 @@ Result shape:
     "budget": { "limit": 10, "used": 0, "remaining": 10 }
   },
   "data": [
-    { "url": "https://docs.example.com/", "depth": 0, "markdown": "# Docs\n…", "text": "…", "links": [], "metadata": {}, "escalation": { "tier": "fast", "…": "…" } }
+    { "url": "https://docs.example.com/", "depth": 0, "markdown": "# Docs\n…", "text": "…", "links": [], "metadata": {}, "escalation": { "tier": "fast", "…": "…" }, "tokens": 128, "receipt": { "grade": "A", "…": "…" } }
   ],
   "files": [{ "url": "https://docs.example.com/", "depth": 0, "file": "0001-index.md" }]
 }
@@ -273,9 +311,9 @@ Result shape:
 - `files` and `index.json` are written only with `--output`.
 - Every crawl is persisted as a job in SQLite; inspect it later with
   `sluice jobs list` / `sluice jobs show <id>`.
-- Each page carries its own `escalation` info; the top-level `escalation` is a
-  run summary with per-tier counts, memory hits, signal counts and the shared
-  budget snapshot.
+- Each page carries its own `escalation`, `tokens` and `receipt` info; the
+  top-level `escalation` is a run summary with per-tier counts, memory hits,
+  signal counts and the shared budget snapshot.
 - With `--output` and no `--json`, stdout is a one-line summary instead of JSON.
   Add `--json` to get both the files and the JSON payload.
 
@@ -340,7 +378,7 @@ OpenAI-compatible LLM with `--llm`.
 ```text
 sluice extract URL --schema JSON_OR_FILE [--llm] [--model MODEL]
                    [--llm-key KEY] [--llm-base-url URL] [--full]
-                   [--respect-robots] [--data-only]
+                   [--respect-robots] [--data-only] [--max-tokens N]
                    [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
@@ -354,6 +392,7 @@ sluice extract URL --schema JSON_OR_FILE [--llm] [--model MODEL]
 | `--full` | Rule mode: extract from the whole page instead of main content |
 | `--respect-robots` | Honour `robots.txt` |
 | `--data-only` | Print only the extracted data object |
+| `--max-tokens N` | Cap the source document's Markdown/text to approximately `N` tokens (`1`–`1,000,000`): LLM mode sees the truncated Markdown, while rule mode still parses the untouched raw HTML; the returned `tokens`/`receipt` describe the budgeted document |
 | `--escalate` | Adaptive escalation mode (`auto`, `never`, `browser`, `cloud`) |
 | `--max-escalations` | Maximum renderer attempts for this extraction (`≥ 0`) |
 
@@ -366,7 +405,9 @@ Default output:
   "extraction": "rules",
   "data": { "title": "The Sluice Article", "links": ["https://example.com/docs/install"] },
   "metadata": { "title": "The Sluice Article", "…": "…" },
-  "escalation": { "tier": "fast", "reason": "fast path (content looks complete)", "…": "…" }
+  "escalation": { "tier": "fast", "reason": "fast path (content looks complete)", "…": "…" },
+  "tokens": 256,
+  "receipt": { "grade": "A", "confidence": 0.99, "tokens": 256, "truncated": false, "…": "…" }
 }
 ```
 
@@ -389,7 +430,7 @@ scraping each result.
 
 ```text
 sluice search QUERY [--limit N] [--engine {ddg,brave}] [--scrape] [--full] [--respect-robots]
-                    [--escalate {auto,never,browser,cloud}] [--max-escalations N]
+                    [--max-tokens N] [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
 | Option | Default | Description |
@@ -399,6 +440,7 @@ sluice search QUERY [--limit N] [--engine {ddg,brave}] [--scrape] [--full] [--re
 | `--scrape` | off | Scrape every result. When used, output is **always** JSON |
 | `--full` | — | With `--scrape`, convert whole pages instead of main content |
 | `--respect-robots` | — | With `--scrape`, honour `robots.txt` |
+| `--max-tokens N` | — | With `--scrape`, truncate each result's Markdown/text to approximately `N` tokens (`1`–`1,000,000`) |
 | `--escalate` | config (`auto`) | With `--scrape`, adaptive escalation mode for result pages |
 | `--max-escalations` | config (`10`) | With `--scrape`, renderer attempts shared by all scraped results |
 
@@ -422,8 +464,8 @@ JSON output:
 }
 ```
 
-With `--scrape`, each item also includes `markdown`, `metadata` and
-`escalation`. DuckDuckGo rate limits (HTTP 202/403/429) surface as `search_error` with a hint
+With `--scrape`, each item also includes `markdown`, `metadata`, `escalation`,
+`tokens` and `receipt`. DuckDuckGo rate limits (HTTP 202/403/429) surface as `search_error` with a hint
 to use Brave; individual scrape failures inside `--scrape` are skipped, and
 those results simply have no `markdown` or `metadata` fields.
 
@@ -446,7 +488,7 @@ keep their input order, and failures are collected separately.
 ```text
 sluice batch [URL ...] [--file PATH] [--concurrency N] [--full]
              [--respect-robots] [--include-html] [--index] [--output DIR]
-             [--escalate {auto,never,browser,cloud}] [--max-escalations N]
+             [--max-tokens N] [--escalate {auto,never,browser,cloud}] [--max-escalations N]
 ```
 
 | Option | Description |
@@ -459,12 +501,13 @@ sluice batch [URL ...] [--file PATH] [--concurrency N] [--full]
 | `--include-html` | Include raw HTML in JSON output |
 | `--index` | Index successful results into the knowledge base |
 | `--output DIR` | Write each successful page as `NNNN-<slug>.md` with frontmatter; adds `files` to the JSON |
+| `--max-tokens N` | Truncate each successful document's Markdown/text to approximately `N` tokens (`1`–`1,000,000`) |
 | `--escalate` | Adaptive escalation mode (`auto`, `never`, `browser`, `cloud`) |
 | `--max-escalations` | Maximum renderer attempts shared across the batch |
 
 The batch payload adds a top-level `escalation` summary alongside `total`,
 `completed`, `failed`, `duration_ms`, `results` and `errors`; each successful
-`data` object also carries its own `escalation` info.
+`data` object also carries its own `escalation`, `tokens` and `receipt` info.
 
 ```bash
 sluice batch https://example.com https://example.org
@@ -500,7 +543,8 @@ sluice kb clear --yes
 - `kb search` joins all query words, ranks chunks with BM25, and supports
   `--url-filter` (prefix match). Query terms are always treated as plain words,
   never as FTS syntax. Human output shows rank, score, title, URL, heading path
-  and a snippet with query terms highlighted as `**bold**`.
+  and a snippet with query terms highlighted as `**bold**`. Hits and stored
+  document chunks include `tokens` for their chunk text.
 - `kb list` prints `id`, chunk count, URL and title (`--json` returns full rows).
 - `kb show IDENTIFIER` accepts a document id or the document's URL and prints
   its stored Markdown.
@@ -578,8 +622,8 @@ sluice serve [--host HOST] [--port PORT] [--api-key KEY]
 
 Starts the REST API (default `127.0.0.1:8765`). `--host` / `--port` fall back
 to config (`server_host`, `server_port`); `--api-key` falls back to
-`SLUICE_API_KEY` / `server.api_key`. With an API key set, every `/v1/*` route
-requires `Authorization: Bearer <key>` or `X-API-Key: <key>`. `-v` logs each
+`SLUICE_API_KEY` / `server.api_key`. With an API key set, every `/v1/*` and
+`/v2/*` route requires `Authorization: Bearer <key>` or `X-API-Key: <key>`. `-v` logs each
 request to stderr. See [rest-api.md](rest-api.md).
 
 ---

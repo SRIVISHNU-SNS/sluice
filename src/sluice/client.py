@@ -30,10 +30,18 @@ from .models import (
     MapEntry,
     SearchResult,
 )
+from .quality import validate_max_tokens
 from .robots import RobotsCache
 from .scrape import Scraper
 from .search import SearchClient
 from .store import Storage
+
+
+def _validated_max_tokens(max_tokens: int | None) -> int | None:
+    try:
+        return validate_max_tokens(max_tokens)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 class Sluice:
@@ -127,11 +135,13 @@ class Sluice:
         overlap: int = 200,
         escalate: str | None = None,
         max_escalations: int | None = None,
+        max_tokens: int | None = None,
     ) -> Document:
         format_set = {str(fmt).lower() for fmt in formats}
         mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
         if max_escalations is not None:
             self.escalation.make_budget(max_escalations)
+        budget = _validated_max_tokens(max_tokens)
         document = self.scraper.scrape(
             url,
             only_main=only_main,
@@ -142,6 +152,7 @@ class Sluice:
             raise_for_status=raise_for_status,
             escalate=mode,
             max_escalations=max_escalations,
+            max_tokens=budget,
         )
         if chunk or "chunks" in format_set:
             document.chunks = chunk_markdown(
@@ -170,9 +181,11 @@ class Sluice:
         overlap: int = 200,
         escalate: str | None = None,
         max_escalations: int | None = None,
+        max_tokens: int | None = None,
     ) -> BatchResult:
         mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
         budget = self.escalation.make_budget(max_escalations)
+        token_budget = _validated_max_tokens(max_tokens)
         kwargs: dict[str, Any] = {
             "only_main": only_main,
             "respect_robots": respect_robots,
@@ -181,6 +194,7 @@ class Sluice:
             "cache_ttl": cache_ttl,
             "escalate": mode,
             "budget": budget,
+            "max_tokens": token_budget,
         }
         result = scrape_batch(self.scraper, urls, concurrency=concurrency, scrape_kwargs=kwargs)
         if index:
@@ -215,10 +229,12 @@ class Sluice:
         should_stop: Callable[[], bool] | None = None,
         escalate: str | None = None,
         max_escalations: int | None = None,
+        max_tokens: int | None = None,
     ) -> CrawlResult:
         mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
         if max_escalations is not None:
             self.escalation.make_budget(max_escalations)
+        token_budget = _validated_max_tokens(max_tokens)
         options = CrawlOptions(
             max_pages=max_pages,
             max_depth=max_depth,
@@ -235,6 +251,7 @@ class Sluice:
             include_html=include_html,
             escalate=mode,
             max_escalations=max_escalations,
+            max_tokens=token_budget,
         )
         identifier = job_id or uuid.uuid4().hex
         params = options.summary()
@@ -344,6 +361,7 @@ class Sluice:
         llm_timeout: float = 60.0,
         escalate: str | None = None,
         max_escalations: int | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         if not isinstance(schema, dict) or not schema:
             raise ExtractionError("Extraction schema must be a non-empty JSON object")
@@ -355,6 +373,7 @@ class Sluice:
             include_html=not use_llm,
             escalate=escalate,
             max_escalations=max_escalations,
+            max_tokens=max_tokens,
         )
         if use_llm:
             chosen_model = model or self.config.llm_model
@@ -373,6 +392,8 @@ class Sluice:
                 "data": data,
                 "metadata": document.metadata.to_dict(),
                 "escalation": document.escalation.to_dict(),
+                "tokens": document.tokens,
+                "receipt": document.receipt.to_dict() if document.receipt else None,
             }
         if document.metadata.source != "html" or document.raw_html is None:
             raise ExtractionError("Rule-based extraction requires an HTML document")
@@ -387,6 +408,8 @@ class Sluice:
             "data": data,
             "metadata": document.metadata.to_dict(),
             "escalation": document.escalation.to_dict(),
+            "tokens": document.tokens,
+            "receipt": document.receipt.to_dict() if document.receipt else None,
         }
 
     # -- search -----------------------------------------------------------
@@ -401,9 +424,11 @@ class Sluice:
         respect_robots: bool = False,
         escalate: str | None = None,
         max_escalations: int | None = None,
+        max_tokens: int | None = None,
     ) -> list[SearchResult]:
         mode = self.escalation.resolve_mode(escalate) if escalate is not None else None
         budget = self.escalation.make_budget(max_escalations)
+        token_budget = _validated_max_tokens(max_tokens)
         return self.search_client.search(
             query,
             limit=limit,
@@ -415,6 +440,7 @@ class Sluice:
                 "use_cache": self.cache_enabled,
                 "escalate": mode,
                 "budget": budget,
+                "max_tokens": token_budget,
             },
         )
 

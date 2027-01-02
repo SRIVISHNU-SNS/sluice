@@ -266,3 +266,77 @@ def test_mcp_server_uses_injected_streams(app) -> None:
     stdout = io.StringIO()
     MCPServer(app, stdin=stdin, stdout=stdout).run()
     assert json.loads(stdout.getvalue())["result"] == {}
+
+
+def test_mcp_max_tokens_receipts_and_validation(clean_site, app) -> None:
+    from sluice.quality import estimate_tokens
+
+    server = MCPServer(app)
+    tools = {tool["name"]: tool for tool in TOOLS}
+    for name in ("sluice_scrape", "sluice_crawl", "sluice_extract", "sluice_search"):
+        schema = tools[name]["inputSchema"]["properties"]["max_tokens"]
+        assert schema["type"] == "integer"
+        assert schema["minimum"] == 1 and schema["maximum"] == 1_000_000
+
+    article = clean_site.url("/article")
+    is_error, payload = _json_tool(
+        server, "sluice_scrape", {"url": article, "format": "json", "max_tokens": 20}
+    )
+    assert is_error is False
+    data = payload["data"]
+    assert data["tokens"] <= 20 and estimate_tokens(data["text"]) <= 20
+    assert data["receipt"]["truncated"] is True and data["receipt"]["max_tokens"] == 20
+    assert "html" not in data
+
+    is_error, payload = _json_tool(
+        server,
+        "sluice_extract",
+        {"url": article, "schema": {"title": "h1"}, "max_tokens": 20},
+    )
+    assert is_error is False
+    assert payload["data"]["title"] == "The Sluice Article"
+    assert payload["tokens"] <= 20 and payload["receipt"]["truncated"] is True
+    assert payload["receipt"]["max_tokens"] == 20
+
+    is_error, payload = _json_tool(
+        server,
+        "sluice_crawl",
+        {
+            "url": clean_site.url("/"),
+            "max_pages": 1,
+            "max_depth": 0,
+            "concurrency": 1,
+            "max_tokens": 20,
+            "include_markdown": True,
+        },
+    )
+    assert is_error is False and payload["completed"] == 1
+    page = payload["pages"][0]
+    assert page["tokens"] <= 20 and page["receipt"]["truncated"] is True
+    assert page["receipt"]["max_tokens"] == 20
+    assert estimate_tokens(page["markdown"]) <= 20
+
+    def fake_ddg(self, query: str, limit: int) -> list[dict[str, str]]:
+        return [{"title": "Featured", "url": article, "snippet": "One"}][:limit]
+
+    app.search_client._search_ddg = fake_ddg.__get__(app.search_client)  # type: ignore[method-assign]
+    is_error, payload = _json_tool(
+        server,
+        "sluice_search",
+        {"query": "sluice", "limit": 1, "scrape": True, "max_tokens": 20},
+    )
+    assert is_error is False
+    result = payload["results"][0]
+    assert result["tokens"] <= 20 and result["markdown"].startswith("# The Sluice Article")
+    assert result["receipt"]["truncated"] is True and result["receipt"]["max_tokens"] == 20
+
+    for name, arguments in (
+        ("sluice_scrape", {"url": article}),
+        ("sluice_crawl", {"url": clean_site.url("/")}),
+        ("sluice_extract", {"url": article, "schema": {"title": "h1"}}),
+        ("sluice_search", {"query": "sluice"}),
+    ):
+        for bad in (0, -1, 1_000_001, True, "10"):
+            is_error, text = _tool(server, name, {**arguments, "max_tokens": bad})
+            assert is_error is True, (name, bad)
+            assert "max_tokens" in json.loads(text)["error"], (name, bad, text)

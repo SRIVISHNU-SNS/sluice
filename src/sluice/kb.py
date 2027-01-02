@@ -7,6 +7,7 @@ import re
 
 from .chunker import chunk_markdown
 from .models import Document, IndexResult, KBHit
+from .quality import estimate_tokens
 from .store import Storage
 
 _NOISE_PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
@@ -105,6 +106,7 @@ def search_kb(
             text=row["text"],
             snippet=row["snippet"],
             score=max(0.0, row["score"]),
+            tokens=int(row.get("tokens") or estimate_tokens(row["text"])),
         )
         for row in rows
     ]

@@ -125,14 +125,25 @@ up an agent's context window.
 | `sluice_kb_index` | Scrape a URL and index it into the local knowledge base |
 | `sluice_kb_search` | BM25 search over the local knowledge base |
 
-All tools accept a JSON object as `arguments`. Integer arguments outside their
-documented bounds are clamped, not rejected; wrong types produce an error result.
+All tools accept a JSON object as `arguments`. Most integer arguments outside
+their documented bounds are clamped, not rejected; wrong types produce an error
+result. `max_escalations` (`≥ 0`) and `max_tokens` (`1`–`1,000,000`) are
+validated strictly and return an error result when invalid or out of range.
 All page-scraping tools (`sluice_scrape`, `sluice_crawl`, `sluice_extract`,
 `sluice_search`, `sluice_kb_index`) accept the adaptive escalation controls
 `escalate` (`"auto"` | `"never"` | `"browser"` | `"cloud"`) and
 `max_escalations` (integer `≥ 0`). In `auto` mode the fast stdlib path runs
 first; unfinished pages can escalate to a local headless browser and then an
 optional cloud renderer, with site memory and a shared budget per call.
+
+`sluice_scrape`, `sluice_crawl`, `sluice_extract` and `sluice_search` also
+accept `max_tokens` (integer `1`–`1,000,000`) to cap Markdown and text output
+using the deterministic `sluice-token-v1` estimator. Truncation applies to the
+body Markdown/text (raw HTML is untouched) and is recorded in the quality
+`receipt` (`original_tokens`, `tokens`, `max_tokens`, `truncated: true` and a
+`token_budget` warning). Invalid values return `isError: true` with
+`{"error": "Argument max_tokens must be an integer between 1 and 1000000", "code": "error"}`.
+`sluice_kb_index` has no token-budget argument.
 
 ### `sluice_scrape`
 
@@ -146,10 +157,13 @@ optional cloud renderer, with site memory and a shared budget per call.
 | `cache` | bool | client default | Override the HTTP cache for this call |
 | `escalate` | string | config (`auto`) | `auto`, `never`, `browser` or `cloud` |
 | `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
+| `max_tokens` | int | none | Token budget for Markdown/text (`1`–`1,000,000`) |
 
-With `format: "json"` the returned `data` includes the full `escalation` object.
-Markdown format returns the rendered Markdown/frontmatter; escalation details
-are not added to the prose.
+With `format: "json"` the returned `data` includes the full `escalation`,
+`tokens` and `receipt` fields (see [rest-api.md](rest-api.md#quality-receipts-and-token-budgets)).
+Markdown format returns the rendered Markdown/frontmatter; escalation and
+receipt details are not added to the prose, so use `format: "json"` to inspect
+the quality receipt.
 
 ### `sluice_crawl`
 
@@ -168,11 +182,13 @@ are not added to the prose.
 | `index` | bool | `false` | Index crawled pages into the KB |
 | `escalate` | string | config (`auto`) | Adaptive escalation mode for all pages |
 | `max_escalations` | int | config (`10`) | Renderer attempts shared across the crawl |
+| `max_tokens` | int | none | Token budget for each page's Markdown/text (`1`–`1,000,000`) |
 
-Result text is JSON: `{ id, status, start_url, completed, failed, pages: [{ url, depth, title, escalation, markdown? }], errors: [...], escalation? }`.
-Each page carries its own `escalation` object; the optional top-level
-`escalation` is the run summary (`escalated`, `tiers`, `memory_hits`, `signals`,
-`budget`).
+Result text is JSON: `{ id, status, start_url, completed, failed, pages: [{ url, depth, title, escalation, tokens, receipt?, markdown? }], errors: [...], escalation? }`.
+Each page carries its own `escalation`, approximate `tokens` and quality
+`receipt`; the optional top-level `escalation` is the run summary (`escalated`,
+`tiers`, `memory_hits`, `signals`, `budget`). When a crawl also sets
+`index: true`, the budgeted Markdown is what gets indexed.
 
 ### `sluice_map`
 
@@ -201,8 +217,13 @@ Result text: `{ "count": n, "links": [{ "url", "source", "title?" }] }`.
 | `model` | string | config | LLM model name |
 | `escalate` | string | config (`auto`) | Adaptive escalation mode for the source page |
 | `max_escalations` | int | config (`10`) | Renderer attempt budget (`≥ 0`) |
+| `max_tokens` | int | none | Token budget for the source Markdown/text (`1`–`1,000,000`) |
 
-Result text: `{ url, extraction: "rules" | "llm", data, escalation, model? }`.
+Result text:
+`{ url, extraction: "rules" | "llm", data, escalation, tokens, receipt, model? }`.
+With `max_tokens`, LLM mode sees the truncated Markdown while rule mode still
+parses the untouched raw HTML; `tokens` and `receipt` describe the budgeted
+document.
 
 ### `sluice_search`
 
@@ -214,9 +235,11 @@ Result text: `{ url, extraction: "rules" | "llm", data, escalation, model? }`.
 | `scrape` | bool | `false` | Scrape each result |
 | `escalate` | string | config (`auto`) | With `scrape`, adaptive escalation mode |
 | `max_escalations` | int | config (`10`) | With `scrape`, renderer attempts shared across results |
+| `max_tokens` | int | none | With `scrape`, token budget per scraped result (`1`–`1,000,000`) |
 
-Result text: `{ "results": [{ position, title, url, snippet, markdown?, metadata?, escalation? }] }`.
-Scraped results include an `escalation` object.
+Result text: `{ "results": [{ position, title, url, snippet, markdown?, metadata?, escalation?, tokens?, receipt? }] }`.
+Scraped results include `escalation`, `tokens` and `receipt`; unscraped results
+contain only `position`, `title`, `url` and `snippet`.
 
 ### `sluice_kb_index`
 
@@ -229,7 +252,9 @@ Scraped results include an `escalation` object.
 | `max_escalations` | int | config (`10`) |
 
 Result text: `{ "document_id", "url", "chunks", "chars" }`. Escalation settings
-control how the URL is scraped before indexing.
+control how the URL is scraped before indexing. There is no token-budget
+argument for `sluice_kb_index`; stored chunks carry their own approximate
+`tokens` counts.
 
 ### `sluice_kb_search`
 
@@ -239,7 +264,8 @@ control how the URL is scraped before indexing.
 | `limit` | int | `8` | 1–50 |
 | `url_filter` | string | — | URL prefix filter |
 
-Result text: `{ "results": [KBHit…] }`.
+Result text: `{ "results": [KBHit…] }`. Each hit includes `tokens`, the
+approximate token count of its chunk text.
 
 ## Resources
 

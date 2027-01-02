@@ -14,6 +14,7 @@ from typing import Any
 from .errors import InvalidURLError, RobotDisallowedError, SluiceError
 from .escalation import normalize_mode, summarize_escalations
 from .models import CrawlError, CrawlPage, CrawlResult
+from .quality import validate_max_tokens
 from .robots import RobotsCache
 from .scrape import Scraper, iso_timestamp
 from .sitemap import discover_sitemap_urls
@@ -43,6 +44,7 @@ class CrawlOptions:
     include_html: bool = False
     escalate: str | None = None
     max_escalations: int | None = None
+    max_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if self.max_pages < 1:
@@ -59,6 +61,8 @@ class CrawlOptions:
             or self.max_escalations < 0
         ):
             raise ValueError("max_escalations must be zero or greater")
+        if self.max_tokens is not None:
+            self.max_tokens = validate_max_tokens(self.max_tokens)
 
     def summary(self) -> dict[str, Any]:
         data = asdict(self)
@@ -159,6 +163,7 @@ def crawl_site(
             limiter_delay=delay_for(url),
             escalate=options.escalate,
             budget=budget,
+            max_tokens=options.max_tokens,
         )
 
     pending: dict[Future, tuple[str, int]] = {}

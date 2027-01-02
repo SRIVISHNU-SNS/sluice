@@ -25,8 +25,11 @@ Each indexed **document** has:
 - the URL, title, raw Markdown and a content hash,
 - chunk count, character count and timestamps.
 
-Each document is split into **chunks** that carry their heading path. Every
-chunk is indexed in an FTS5 table with BM25 column weights:
+Each document is split into **chunks** that carry their heading path and an
+approximate `tokens` count for their text (using the deterministic
+`sluice-token-v1` estimator described in
+[rest-api.md](rest-api.md#quality-receipts-and-token-budgets)). Every chunk is
+indexed in an FTS5 table with BM25 column weights:
 
 | FTS column | Weight | Why |
 | --- | --- | --- |
@@ -68,9 +71,12 @@ touching the knowledge base:
 Chunk(
     id="...", index=0, url="...", title="...",
     heading="Requirements", heading_path=["Installation", "Requirements"],
-    text="...", chars=512,
+    text="...", chars=512, tokens=128,
 )
 ```
+
+`Chunk.to_dict()` always includes `tokens`; chunks stored in SQLite are created
+with their approximate token count precomputed.
 
 ## Indexing
 
@@ -144,6 +150,12 @@ with Sluice(home="./kb") as app:
 All index methods return `IndexResult(document_id, url, chunks, chars)`.
 Indexing empty Markdown returns zero chunks and does not create a document.
 
+When a scrape, crawl, batch or CLI call combines a token budget (`max_tokens` /
+`maxTokens` / `--max-tokens`) with indexing, the **truncated Markdown** is what
+gets chunked and stored, and the stored chunks carry token counts for that
+truncated text. `index_url`, `/v1/kb/index` and `sluice_kb_index` do not take a
+token budget of their own.
+
 > **Tip:** `index_url` fetches the page and indexes `doc.markdown`. If the page
 > is mainly useful with navigation (for example a docs index), `only_main=False`
 > keeps more content.
@@ -206,6 +218,7 @@ Each hit is a `KBHit` / JSON object:
 | `text` | The chunk text itself |
 | `snippet` | FTS5 snippet around the first match, 24 tokens, with matched terms wrapped in `**bold**` (ellipsis `…` when trimmed) |
 | `score` | Positive BM25-derived relevance, rounded to 4 decimals by `to_dict()` |
+| `tokens` | Approximate token count of `text` using `sluice-token-v1`, carried from the stored chunk |
 
 Example CLI output:
 
@@ -230,8 +243,9 @@ Add `--json` for `{ "success": true, "query": "…", "data": [ … ] }`.
 ### RAG context recipe
 
 For an LLM prompt, ask a question, take the top `k` hits and attach their
-`text`, `heading_path` and `url` as citations. The bundled example does exactly
-that with a temporary state directory:
+`text`, `heading_path` and `url` as citations; each hit's `tokens` helps budget
+the prompt. The bundled example does exactly that with a temporary state
+directory:
 
 ```bash
 python examples/rag_context.py https://docs.python.org/3/library/sqlite3.html \
@@ -267,6 +281,8 @@ rather than silently deleting data.
 Storage helpers on `app.storage`: `kb_list(limit=100, offset=0)`,
 `kb_get_document(identifier)`, `kb_delete(identifier)` (returns the number of
 documents removed), `kb_clear()` (returns removed count) and `kb_stats()`.
+`kb_stats()` keeps its existing shape (`documents`, `chunks`, `chars`,
+`chunk_chars`); token counts live on individual chunks and hits.
 
 REST equivalents: `GET /v1/kb/documents`, `GET /v1/kb/documents/{id}`,
 `DELETE /v1/kb/documents/{id}`, `GET /v1/kb/stats` (see

@@ -7,6 +7,7 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 ## Core capabilities
 
 - **Scrape**: URL → Markdown (main-content extraction, frontmatter), text, links, metadata (Open Graph, Twitter, JSON-LD), chunks, optional raw HTML.
+- **Quality receipts & token budgets**: every scraped document carries a deterministic `receipt` (grade `A`–`F`, confidence, checks, metrics, warnings) and approximate `tokens` from the dependency-free `sluice-token-v1` estimator. `max_tokens` / `maxTokens` (integer `1`–`1,000,000`; CLI `--max-tokens`) caps Markdown and text across scrape, crawl, search, extract and batch, leaves raw HTML untouched, and records truncation in the receipt. Chunks, KB hits and stored KB chunks include token counts.
 - **Adaptive escalation**: stdlib fast path first; unfinished pages (`challenge`, `empty_app_root`, `noscript_wall`, `low_text`) can escalate to a locally installed headless Chromium-based browser and then an optional Firecrawl-compatible cloud renderer. Modes `auto|never|browser|cloud`, per-run budgets (`max_escalations`), per-host/section site memory with TTL rechecks, and always-present `escalation` info on documents.
 - **Crawl**: breadth-first, concurrent, robots-aware, depth/page limits, regex include/exclude, sitemaps, progress events, cancellation, persistent jobs.
 - **Map**: sitemap + link-graph URL discovery with optional deep crawl and search filtering.
@@ -22,6 +23,7 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 - Install from source: `pip install "git+https://github.com/SRIVISHNU-SNS/sluice.git"` (or `pipx install ...`), or `pip install -e .` in a clone.
 - Scrape: `sluice scrape https://example.com --json`
 - Scrape with escalation control: `sluice scrape https://example.com/app --escalate auto|never|browser|cloud --max-escalations 2`
+- Token-budgeted output and quality receipt: `sluice scrape https://example.com --max-tokens 500 --json` (inspect `.data.receipt` and `.data.tokens`)
 - Scrape to a file: `sluice scrape https://example.com -o page.md --frontmatter`
 - Crawl: `sluice crawl https://docs.example.com --max-pages 25 --output ./site`
 - Map: `sluice map https://example.com --limit 500`
@@ -29,7 +31,7 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 - Search: `sluice search "query" --limit 5 --json` (add `--scrape` for Markdown)
 - Index: `sluice kb index https://example.com/docs` or `--file notes.md`
 - Query KB: `sluice kb search "how do I install" --limit 5 --json`
-- REST: `sluice serve --port 8765` → `POST /v1/scrape`, `/v1/crawl` (async), `/v1/map`, `/v1/search`, `/v1/extract`, `/v1/batch`, `/v1/kb/index`, `/v1/kb/search`; `GET /health`, `/v1/openapi.json`.
+- REST: `sluice serve --port 8765` → `POST /v1/scrape`, `/v1/crawl` (async), `/v1/map`, `/v1/search`, `/v1/extract`, `/v1/batch`, `/v1/kb/index`, `/v1/kb/search`; `GET /health`, `/v1/openapi.json`. Scrape/crawl/search/extract/batch accept `maxTokens` (alias `max_tokens`) and return `tokens`/`receipt`; `/v2/*` accepts the same.
 - Firecrawl-compatible REST: point `Firecrawl(api_url="http://127.0.0.1:8765", api_key="unused")` at `sluice serve`; `POST /v2/scrape`, `/v2/crawl`, `/v2/map`, `/v2/search`, `/v2/batch/scrape`; `GET /v2/crawl/{id}`, `/{id}/errors`, `/active`; `GET/DELETE /v2/batch/scrape/{id}`.
 - MCP: `sluice mcp` (stdio JSON-RPC 2.0; tools `sluice_scrape`, `sluice_crawl`, `sluice_map`, `sluice_extract`, `sluice_search`, `sluice_kb_index`, `sluice_kb_search`; resources `sluice://kb/<doc_id>`).
 

@@ -12,6 +12,7 @@ from .chunker import chunk_markdown
 from .errors import ConfigError, InvalidURLError, SluiceError
 from .escalation import normalize_mode, summarize_escalations
 from .models import CrawlError, Document
+from .quality import estimate_tokens
 from .scrape import iso_timestamp
 from .urls import coerce_url, compile_patterns, normalize_url
 
@@ -205,6 +206,7 @@ class CompatScrapeOptions:
     overlap: int = 200
     escalate: str | None = None
     max_escalations: int | None = None
+    max_tokens: int | None = None
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -228,6 +230,15 @@ def _opt_max_escalations(body: dict[str, Any]) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise _invalid("Field maxEscalations must be an integer of at least 0")
+    return value
+
+
+def _opt_max_tokens(body: dict[str, Any]) -> int | None:
+    value = _pick(body, "maxTokens", "max_tokens", default=None)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 1_000_000:
+        raise _invalid("Field maxTokens must be an integer between 1 and 1000000")
     return value
 
 
@@ -261,6 +272,7 @@ def parse_scrape_options(
     overlap = _opt_int(body, "overlap", default=200, minimum=0, maximum=5000)
     escalate = _opt_escalate(body)
     max_escalations = _opt_max_escalations(body)
+    max_tokens = _opt_max_tokens(body)
 
     actions = _pick(body, "actions", default=None)
     if actions is not None:
@@ -305,6 +317,7 @@ def parse_scrape_options(
         overlap=overlap,
         escalate=escalate,
         max_escalations=max_escalations,
+        max_tokens=max_tokens,
         warnings=warnings,
     )
 
@@ -448,6 +461,12 @@ def sluice_dict_to_firecrawl(
         out["chunks"] = saved["chunks"]
     if isinstance(saved.get("escalation"), dict):
         out["escalation"] = saved["escalation"]
+    if isinstance(saved.get("tokens"), int):
+        out["tokens"] = saved["tokens"]
+    elif isinstance(saved.get("markdown"), str):
+        out["tokens"] = estimate_tokens(saved["markdown"])
+    if isinstance(saved.get("receipt"), dict):
+        out["receipt"] = saved["receipt"]
     if warnings:
         out["warning"] = "; ".join(warnings)
     return out
@@ -494,6 +513,12 @@ def sluice_doc_to_firecrawl(
         out["chunks"] = [item.to_dict() for item in doc.chunks]
     try:
         out["escalation"] = doc.escalation.to_dict()
+    except Exception:  # pragma: no cover - defensive
+        pass
+    out["tokens"] = doc.tokens
+    try:
+        if doc.receipt is not None:
+            out["receipt"] = doc.receipt.to_dict()
     except Exception:  # pragma: no cover - defensive
         pass
     if warnings:
@@ -612,6 +637,7 @@ def parse_crawl_request(body: dict[str, Any]) -> CompatCrawlRequest:
         "overlap": options.overlap,
         "escalate": options.escalate,
         "max_escalations": options.max_escalations,
+        "max_tokens": options.max_tokens,
     }
     return CompatCrawlRequest(
         url=url, options=options, crawl_kwargs=crawl_kwargs, warnings=warnings
@@ -691,6 +717,7 @@ def parse_batch_request(body: dict[str, Any]) -> CompatBatchRequest:
         "overlap": options.overlap,
         "escalate": options.escalate,
         "max_escalations": options.max_escalations,
+        "max_tokens": options.max_tokens,
     }
     return CompatBatchRequest(
         urls=valid,
@@ -716,6 +743,7 @@ def execute_batch_job(app: Any, job_id: str, params: dict[str, Any]) -> None:
     cache_ttl = params.get("cache_ttl")
     escalate = params.get("escalate")
     max_escalations = params.get("max_escalations")
+    max_tokens = params.get("max_tokens")
     try:
         mode = app.escalation.resolve_mode(escalate) if escalate is not None else None
         budget = app.escalation.make_budget(max_escalations)
@@ -727,6 +755,7 @@ def execute_batch_job(app: Any, job_id: str, params: dict[str, Any]) -> None:
             "cache_ttl": cache_ttl,
             "escalate": mode,
             "budget": budget,
+            "max_tokens": max_tokens,
         }
         outcomes: dict[int, Document | CrawlError] = {}
         cancelled = False
@@ -1006,6 +1035,7 @@ def run_compat_search(app: Any, req: CompatSearchRequest) -> dict[str, Any]:
                 cache_ttl=options.cache_ttl,
                 escalate=mode,
                 budget=budget,
+                max_tokens=options.max_tokens,
             )
         except SluiceError as exc:
             warnings.append(f"Failed to scrape {url}: {exc.message}")

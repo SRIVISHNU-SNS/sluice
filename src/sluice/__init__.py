@@ -44,8 +44,10 @@ from .models import (
     Link,
     MapEntry,
     Metadata,
+    QualityReceipt,
     SearchResult,
 )
+from .quality import TOKEN_ESTIMATOR, estimate_tokens, truncate_to_tokens
 from .version import __version__
 
 __all__ = [
@@ -57,6 +59,10 @@ __all__ = [
     "Fetcher",
     "Document",
     "EscalationInfo",
+    "QualityReceipt",
+    "TOKEN_ESTIMATOR",
+    "estimate_tokens",
+    "truncate_to_tokens",
     "Metadata",
     "Link",
     "Chunk",

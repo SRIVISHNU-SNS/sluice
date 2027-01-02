@@ -90,6 +90,16 @@ def _add_escalation_flags(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_max_tokens_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Truncate Markdown and text to approximately N tokens (sluice-token-v1)",
+    )
+
+
 def _flag(args: argparse.Namespace, name: str, default: Any = None) -> Any:
     return getattr(args, name, default)
 
@@ -196,6 +206,7 @@ examples:
     scrape.add_argument("--max-chars", type=int, default=1800, metavar="N", help="Maximum characters per chunk (default 1800)")
     scrape.add_argument("--overlap", type=int, default=200, metavar="N", help="Chunk overlap in characters (default 200)")
     scrape.add_argument("-o", "--output", metavar="FILE", help="Write output to a file instead of stdout")
+    _add_max_tokens_flag(scrape)
     _add_escalation_flags(scrape)
     scrape.set_defaults(_handler="scrape", _needs_app=True)
 
@@ -230,6 +241,7 @@ examples:
     crawl.add_argument("--max-chars", type=int, default=1800, metavar="N", help="Maximum characters per chunk (default 1800)")
     crawl.add_argument("--overlap", type=int, default=200, metavar="N", help="Chunk overlap in characters (default 200)")
     crawl.add_argument("--output", metavar="DIR", help="Write per-page Markdown files and index.json into DIR")
+    _add_max_tokens_flag(crawl)
     _add_escalation_flags(crawl)
     crawl.set_defaults(_handler="crawl", _needs_app=True)
 
@@ -283,6 +295,7 @@ examples:
     extract.add_argument("--full", action="store_true", help="Extract from the whole page instead of main content (rule mode)")
     extract.add_argument("--respect-robots", action="store_true", help="Honor robots.txt")
     extract.add_argument("--data-only", action="store_true", help="Print only the extracted data object")
+    _add_max_tokens_flag(extract)
     _add_escalation_flags(extract)
     extract.set_defaults(_handler="extract", _needs_app=True)
 
@@ -307,6 +320,7 @@ examples:
     search.add_argument("--scrape", action="store_true", help="Scrape each result and include Markdown")
     search.add_argument("--full", action="store_true", help="With --scrape, convert whole pages instead of main content")
     search.add_argument("--respect-robots", action="store_true", help="With --scrape, honor robots.txt")
+    _add_max_tokens_flag(search)
     _add_escalation_flags(search)
     search.set_defaults(_handler="search", _needs_app=True)
 
@@ -332,6 +346,7 @@ examples:
     batch.add_argument("--include-html", action="store_true", help="Include raw HTML in JSON output")
     batch.add_argument("--index", action="store_true", help="Index successful results into the knowledge base")
     batch.add_argument("--output", metavar="DIR", help="Write per-page Markdown files into DIR")
+    _add_max_tokens_flag(batch)
     _add_escalation_flags(batch)
     batch.set_defaults(_handler="batch", _needs_app=True)
 
@@ -487,6 +502,7 @@ def _cmd_scrape(args: argparse.Namespace, app: Sluice) -> int:
         overlap=args.overlap,
         escalate=args.escalate,
         max_escalations=args.max_escalations,
+        max_tokens=args.max_tokens,
     )
     if not _flag(args, "quiet", False) and (doc.escalation.escalated or doc.escalation.tried):
         _info(
@@ -560,6 +576,7 @@ def _cmd_crawl(args: argparse.Namespace, app: Sluice) -> int:
         "on_progress": on_progress,
         "escalate": args.escalate,
         "max_escalations": args.max_escalations,
+        "max_tokens": args.max_tokens,
     }
     if args.max_pages is not None:
         kwargs["max_pages"] = args.max_pages
@@ -655,6 +672,7 @@ def _cmd_extract(args: argparse.Namespace, app: Sluice) -> int:
         llm_base_url=args.llm_base_url,
         escalate=args.escalate,
         max_escalations=args.max_escalations,
+        max_tokens=args.max_tokens,
     )
     if args.data_only:
         _emit_json(result["data"])
@@ -673,6 +691,7 @@ def _cmd_search(args: argparse.Namespace, app: Sluice) -> int:
         respect_robots=args.respect_robots,
         escalate=args.escalate,
         max_escalations=args.max_escalations,
+        max_tokens=args.max_tokens,
     )
     if _flag(args, "json", False) or args.scrape:
         _emit_json({"success": True, "query": args.query, "data": [result.to_dict() for result in results]})
@@ -708,6 +727,7 @@ def _cmd_batch(args: argparse.Namespace, app: Sluice) -> int:
         index=args.index,
         escalate=args.escalate,
         max_escalations=args.max_escalations,
+        max_tokens=args.max_tokens,
     )
     payload = {"success": True, **result.to_dict(include_html=args.include_html)}
     if args.output:
@@ -957,6 +977,10 @@ def main(argv: list[str] | None = None) -> int:
             raise UsageError("--overlap must be zero or greater")
         if getattr(args, "max_escalations", None) is not None and args.max_escalations < 0:
             raise UsageError("--max-escalations must be zero or greater")
+        if getattr(args, "max_tokens", None) is not None and (
+            args.max_tokens < 1 or args.max_tokens > 1_000_000
+        ):
+            raise UsageError("--max-tokens must be between 1 and 1000000")
         if getattr(args, "_needs_app", False):
             with _open_app(args) as app:
                 return int(handler(args, app))

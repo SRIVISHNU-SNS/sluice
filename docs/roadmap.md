@@ -42,9 +42,15 @@ small, quality-first project, and items ship when they are tested and documented
       `sluice serve`; cloud-only fields are accepted leniently with warnings,
       errors use Firecrawl's envelope, jobs report `creditsUsed: 0`, and `/v1/*`
       stays unchanged.
+- [x] **Quality receipts and token budgets** — every scraped document carries a
+      deterministic `receipt` (grade A–F, checks, confidence, metrics, warnings)
+      and approximate `tokens` from the dependency-free `sluice-token-v1`
+      estimator; `max_tokens` / `maxTokens` caps Markdown and text across scrape,
+      crawl, search, extract and batch while leaving raw HTML intact, with
+      truncation recorded in the receipt. Chunks and KB hits also report tokens.
 - [x] **Configuration** — `sluice.toml`, environment variables, flags,
       constructor overrides, masked secrets.
-- [x] **Quality** — 292 offline tests against a local fixture site, ruff, CI on
+- [x] **Quality** — 306 offline tests against a local fixture site, ruff, CI on
       Python 3.11–3.14, MIT license, full documentation, runnable examples,
       reproducible benchmark.
 

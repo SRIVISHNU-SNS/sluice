@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import Chunk
+from .quality import estimate_tokens
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS http_cache (
@@ -512,6 +513,7 @@ class Storage:
                     "text": row["text"],
                     "snippet": row["snippet"],
                     "score": -float(row["rank"]),
+                    "tokens": estimate_tokens(row["text"]),
                 }
             )
         return hits
@@ -584,6 +586,7 @@ class Storage:
                     "heading_path": heading_path,
                     "text": chunk["text"],
                     "chars": chunk["chars"],
+                    "tokens": estimate_tokens(chunk["text"]),
                 }
             )
         return {
