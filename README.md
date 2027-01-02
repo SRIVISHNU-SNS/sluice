@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/SRIVISHNU-SNS/sluice/actions/workflows/ci.yml"><img src="https://github.com/SRIVISHNU-SNS/sluice/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://pypi.org/project/sluice-web/"><img src="https://img.shields.io/pypi/v/sluice-web?color=7A1218&amp;labelColor=1B0709" alt="PyPI"></a>
   <a href="https://github.com/SRIVISHNU-SNS/sluice/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-7A1218?style=flat&amp;labelColor=1B0709" alt="MIT License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-7A1218?style=flat&amp;labelColor=1B0709" alt="Python 3.11–3.14"></a>
   <img src="https://img.shields.io/badge/dependencies-zero-7A1218?style=flat&amp;labelColor=1B0709" alt="Zero dependencies">
