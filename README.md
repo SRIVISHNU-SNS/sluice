@@ -10,7 +10,7 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-7A1218?style=flat&amp;labelColor=1B0709" alt="Python 3.11–3.14"></a>
   <img src="https://img.shields.io/badge/dependencies-zero-7A1218?style=flat&amp;labelColor=1B0709" alt="Zero dependencies">
   <a href="docs/mcp.md"><img src="https://img.shields.io/badge/MCP-stdio%20server-7A1218?style=flat&amp;labelColor=1B0709" alt="MCP server"></a>
-  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-285%20offline%20%C2%B7%20passing-7A1218?style=flat&amp;labelColor=1B0709" alt="285 tests passing"></a>
+  <a href="docs/benchmarks.md"><img src="https://img.shields.io/badge/tests-292%20offline%20%C2%B7%20passing-7A1218?style=flat&amp;labelColor=1B0709" alt="292 tests passing"></a>
 </p>
 
 <p align="center">
@@ -77,8 +77,13 @@ context** — not as a bill, a rate-limited API key or a data-sharing agreement.
   locally installed headless browser and, only if needed, an optional
   Firecrawl-compatible cloud renderer — with per-site memory, TTL rechecks and
   per-run budgets. Nothing is added to the dependency tree.
+- **Firecrawl-compatible when you want it.** Optional `/v2/*` REST routes
+  mirror Firecrawl's scrape, crawl, map, search and batch-scrape shapes, so the
+  official SDK can point at `sluice serve` without rewriting code — while
+  unknown cloud-only options are accepted leniently with warnings. Your `/v1/*`
+  API stays Sluice-native.
 - **Batteries included, batteries measurable.** A reproducible offline benchmark
-  and 285 tests against a local fixture website ship with the repo.
+  and 292 tests against a local fixture website ship with the repo.
 
 ## What you get
 
@@ -92,7 +97,7 @@ context** — not as a bill, a rate-limited API key or a data-sharing agreement.
 | **Extract** | Keyless rule schemas (CSS selectors, attributes, lists, counts, existence, metadata, JSON-LD paths, regex, transforms, nested objects) or an optional LLM mode for any OpenAI-compatible endpoint. |
 | **Search** | DuckDuckGo HTML (keyless) and Brave Search API, with optional scraping of every result. |
 | **Knowledge base** | Heading-aware chunking, SQLite FTS5 BM25 ranking, snippets, URL-prefix filters, URL/Markdown/crawl/batch indexing, re-index on update. |
-| **Interfaces** | CLI, REST API with OpenAPI + async crawl jobs, MCP stdio server, typed Python client. |
+| **Interfaces** | CLI, REST API with OpenAPI + async crawl jobs and Firecrawl-compatible `/v2/*` routes, MCP stdio server, typed Python client. |
 | **Storage** | One SQLite file: TTL HTTP cache, crawl job history, knowledge base and per-site escalation memory. WAL mode, cascade deletes, atomic re-index. |
 
 ## Quickstart
@@ -267,6 +272,8 @@ curl -s http://127.0.0.1:8765/v1/scrape \
 - `POST /v1/kb/index`, `/v1/kb/search`; `GET/DELETE /v1/kb/documents/{id}`;
   `GET /v1/kb/stats`, `/v1/kb/documents`
 - `GET /v1/jobs`, `/v1/jobs/{id}`, `/health`, `/v1/openapi.json` (OpenAPI 3.0)
+- **Firecrawl-compatible:** `POST /v2/scrape`, `/v2/crawl` (plus `/v2/crawl/{id}`,
+  `/{id}/errors`, `/active`), `/v2/map`, `/v2/search`, `/v2/batch/scrape`
 
 JSON in, `{ "success": true, "data": ... }` out, `camelCase` and `snake_case`
 accepted, strict validation, 2 MiB body limit, CORS headers and optional
@@ -274,6 +281,13 @@ bearer/`X-API-Key` auth. Scrape, extract, search, batch, crawl and KB-index
 requests accept `escalate` (`auto|never|browser|cloud`) and `maxEscalations`;
 scraped documents report `escalation` tier, reason and budget. Binds to
 `127.0.0.1` by default. Full details in the [REST API guide](docs/rest-api.md).
+
+Point the official Firecrawl SDK at the same server with
+`Firecrawl(api_url="http://127.0.0.1:8765", api_key="unused")`; `/v2/*` returns
+Firecrawl documents, metadata aliases, job statuses (with `creditsUsed: 0`) and
+error envelopes, accepts cloud-only fields leniently with `warning`, and keeps
+`/v1/*` unchanged. See
+[Firecrawl-compatible `/v2`](docs/rest-api.md#firecrawl-compatible-v2).
 
 ### MCP server
 
@@ -394,6 +408,7 @@ with retrieval**.
 | Web search | DuckDuckGo (keyless) / Brave | Search endpoint | No |
 | Local BM25 knowledge base | **Yes, built in (SQLite FTS5)** | No (use a separate vector DB) | No |
 | Agent integration | **MCP server** (stdio), REST, CLI, SDK | REST API, SDKs | None |
+| Firecrawl API compatibility | **Yes**, `/v2/*` routes accept Firecrawl SDK shapes and cloud-only options leniently | Native | No |
 | Cost | Free, MIT | Usage-based / infra cost | Free + your time |
 
 Choose Sluice when you want clean web context locally with no dependencies and
@@ -458,7 +473,7 @@ Full reference: [docs/configuration.md](docs/configuration.md).
 ```text
 sluice/
 ├── src/sluice/          the engine (stdlib only)
-├── tests/               285 offline tests + local fixture website
+├── tests/               292 offline tests + local fixture website
 ├── docs/                user and contributor documentation
 ├── examples/            runnable examples, schemas, benchmark
 ├── assets/brand/        logo kit, halftone plate, banner, brand sheet, terminal, architecture
@@ -478,7 +493,7 @@ sluice/
 ## Testing and quality
 
 ```bash
-python -m pytest                  # 285 tests, no network, ~seconds
+python -m pytest                  # 292 tests, no network, ~seconds
 python -m ruff check src tests    # lint
 python examples/benchmark.py      # reproducible offline benchmark
 python examples/mcp_stdio_client.py

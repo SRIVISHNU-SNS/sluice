@@ -43,7 +43,7 @@ escalation try a local browser or configured cloud renderer. See
 
 ### Is it production-ready?
 
-It is version 0.1.0. The engine is complete, tested with 285 offline tests,
+It is version 0.1.0. The engine is complete, tested with 292 offline tests,
 lint-clean with ruff, and used end-to-end through all four interfaces. It is
 aimed at developer machines, local agents, small internal services and research
 pipelines. See [SECURITY.md](../SECURITY.md) for deployment hardening notes and

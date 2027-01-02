@@ -81,6 +81,18 @@ def _poll_crawl(base: str, job_id: str, timeout: float = 20.0) -> dict[str, Any]
     raise AssertionError(f"crawl job did not finish in time: {payload}")
 
 
+def _poll_v2(base: str, path: str, timeout: float = 20.0) -> dict[str, Any]:
+    deadline = time.time() + timeout
+    payload: dict[str, Any] = {}
+    while time.time() < deadline:
+        status, _, payload = _call(base, "GET", path)
+        assert status == 200, payload
+        if payload["status"] != "scraping":
+            return payload
+        time.sleep(0.03)
+    raise AssertionError(f"v2 job did not finish in time: {payload}")
+
+
 def test_health_landing_openapi_and_cors(api: str) -> None:
     status, headers, payload = _call(api, "GET", "/health")
     assert status == 200
@@ -622,3 +634,699 @@ def test_escalation_endpoint_validation(clean_site, api: str) -> None:
             status, _, payload = _call(api, "POST", path, {**base, **extra})
             assert status == 400, (path, extra, payload)
             assert payload["error"]["code"] == "invalid_request"
+
+
+def test_v2_scrape_formats_metadata_and_leniency(clean_site, api: str) -> None:
+    url = clean_site.url("/article")
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/scrape",
+        {
+            "url": url,
+            "formats": [
+                "markdown",
+                "html",
+                "rawHtml",
+                "links",
+                {"type": "links", "includeText": True},
+                "text",
+                "screenshot",
+            ],
+            "proxy": "auto",
+            "mobile": True,
+            "storeInCache": True,
+        },
+    )
+    assert status == 200 and payload["success"] is True
+    data = payload["data"]
+    assert data["markdown"].startswith("# The Sluice Article")
+    assert "<article" in data["html"] and data["rawHtml"].lstrip().lower().startswith("<!doctype html>")
+    assert data["text"].startswith("The Sluice Article")
+    assert all(isinstance(link, str) for link in data["links"])
+    assert clean_site.url("/docs/install") in data["links"]
+    assert {"url": clean_site.url("/docs/install"), "text": "installation guides"} in data["linksWithText"]
+    meta = data["metadata"]
+    assert meta["sourceURL"] == url and meta["url"] == url
+    assert meta["statusCode"] == 200 and meta["contentType"].startswith("text/html")
+    assert meta["title"] == "The Sluice Article"
+    assert meta["author"] == "Grace Hopper"
+    assert meta["language"] == "en"
+    assert meta["keywords"] == ["water", "web", "testing"]
+    assert meta["ogImage"] == clean_site.url("/images/cover.png")
+    assert meta["publishedTime"] == "2024-01-02T03:04:05Z"
+    assert meta["headings"] and meta["headings"][0]["text"] == "The Sluice Article"
+    assert meta["jsonLd"] and meta["cacheState"] == "miss"
+    assert "creditsUsed" not in meta
+    assert "screenshot" in data["warning"]
+    assert data["escalation"]["tier"] == "fast"
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/scrape",
+        {
+            "url": url,
+            "formats": [{"type": "markdown"}],
+            "only_main": False,
+            "include_html": True,
+            "frontmatter": True,
+            "chunk": True,
+            "max_chars": 300,
+            "overlap": 30,
+            "cache": False,
+        },
+    )
+    assert status == 200
+    data = payload["data"]
+    assert data["markdown"].startswith("---\n")
+    assert "Great post! First!" in data["markdown"]
+    assert "<article" in data["html"]
+    assert data["chunks"] and data["chunks"][0]["url"] == url
+
+    status, _, payload = _call(api, "POST", "/v2/scrape", {"url": url})
+    assert status == 200
+    data = payload["data"]
+    assert "markdown" in data
+    assert "html" not in data and "links" not in data and "text" not in data
+
+    status, _, payload = _call(api, "POST", "/v2/scrape", {"url": url, "formats": ["html"]})
+    assert status == 200
+    assert "html" in payload["data"] and "markdown" not in payload["data"]
+
+    status, _, payload = _call(api, "POST", "/v2/scrape", {"url": url, "formats": ["summary"]})
+    assert status == 200
+    assert "markdown" not in payload["data"] and "summary" in payload["data"]["warning"]
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/scrape",
+        {
+            "url": url,
+            "formats": ["markdown"],
+            "actions": [{"type": "wait", "milliseconds": 10}],
+            "waitFor": 500,
+            "includeTags": ["main"],
+            "excludeTags": ["footer"],
+            "onlyCleanContent": True,
+            "headers": {"X-Test": "1"},
+        },
+    )
+    assert status == 200
+    warning = payload["data"]["warning"]
+    for fragment in ("actions", "waitFor", "includeTags", "excludeTags", "onlyCleanContent", "headers"):
+        assert fragment in warning
+
+
+def test_v2_scrape_validation_and_errors(clean_site, api: str) -> None:
+    url = clean_site.url("/article")
+    for path, body in (
+        ("/v2/scrape", {}),
+        ("/v2/scrape", {"url": "   "}),
+        ("/v2/scrape", {"url": url, "formats": "markdown"}),
+        ("/v2/scrape", {"url": url, "formats": [{"type": 5}]}),
+        ("/v2/scrape", {"url": url, "onlyMainContent": "yes"}),
+        ("/v2/scrape", {"url": url, "waitFor": "soon"}),
+        ("/v2/scrape", {"url": url, "actions": "click"}),
+        ("/v2/scrape", {"url": url, "headers": []}),
+        ("/v2/scrape", {"url": url, "cacheTtl": "soon"}),
+        ("/v2/scrape", {"url": url, "maxEscalations": -1}),
+        ("/v2/scrape", {"url": url, "escalate": "headless"}),
+    ):
+        status, _, payload = _call(api, "POST", path, body)
+        assert status == 400, (body, payload)
+        assert payload["success"] is False and isinstance(payload["error"], str)
+        assert payload["code"] == "invalid_request", payload
+
+    for body, expected_status, expected_code in (
+        ({"url": "ftp://example.com/file"}, 400, "invalid_url"),
+        ({"url": clean_site.url("/status/404")}, 404, "http_error"),
+        ({"url": clean_site.url("/file.bin")}, 415, "unsupported_content"),
+        ({"url": clean_site.url("/private/secret"), "respectRobots": True}, 403, "robots_disallowed"),
+    ):
+        status, _, payload = _call(api, "POST", "/v2/scrape", body)
+        assert status == expected_status, (body, payload)
+        assert payload["success"] is False and isinstance(payload["error"], str)
+        assert payload["code"] == expected_code
+    status, _, payload = _call(api, "POST", "/v2/scrape", {"url": clean_site.url("/status/404")})
+    assert payload["details"]["status"] == 404
+
+    status, _, payload = _call(api, "POST", "/v2/scrape", b"{not json", {"Content-Type": "application/json"})
+    assert status == 400 and payload["code"] == "invalid_json"
+    assert isinstance(payload["error"], str)
+    for method, path in (
+        ("POST", "/v2/nope"),
+        ("GET", "/v2/nope"),
+        ("DELETE", "/v2/nope"),
+        ("GET", "/v2/crawl/missing"),
+        ("GET", "/v2/crawl/missing/errors"),
+        ("GET", "/v2/batch/scrape/missing"),
+        ("GET", "/v2/batch/scrape/missing/errors"),
+    ):
+        status, _, payload = _call(api, method, path, {"x": 1} if method == "POST" else None)
+        assert status == 404, (method, path, payload)
+        assert payload["success"] is False and payload["code"] == "not_found"
+        assert isinstance(payload["error"], str)
+
+
+def test_v2_map(clean_site, api: str) -> None:
+    status, _, payload = _call(api, "POST", "/v2/map", {"url": clean_site.url("/")})
+    assert status == 200 and payload["success"] is True and payload["sitemapFound"] is True
+    links = payload["links"]
+    urls = [link["url"] for link in links]
+    assert clean_site.url("/article") in urls and clean_site.url("/docs/install") in urls
+    assert clean_site.url("/private/secret") not in urls and clean_site.url("/file.bin") not in urls
+    assert all("source" not in link for link in links)
+    assert any(link.get("title") for link in links)
+
+    status, _, payload = _call(api, "POST", "/v2/map", {"url": clean_site.url("/"), "sitemap": "skip"})
+    assert status == 200 and payload["sitemapFound"] is False
+    assert clean_site.url("/article") in [link["url"] for link in payload["links"]]
+
+    status, _, payload = _call(
+        api, "POST", "/v2/map", {"url": clean_site.url("/"), "sitemap": "only", "limit": 10}
+    )
+    assert status == 200 and payload["sitemapFound"] is True
+    urls = [link["url"] for link in payload["links"]]
+    assert clean_site.url("/article") in urls and clean_site.url("/") not in urls
+    assert len(urls) <= 10
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/map",
+        {
+            "url": clean_site.url("/"),
+            "deep": True,
+            "search": "usage",
+            "includeSubdomains": False,
+            "ignoreQueryParameters": True,
+            "timeout": 5000,
+            "sitemap": "skip",
+        },
+    )
+    assert status == 200 and [link["url"] for link in payload["links"]] == [
+        clean_site.url("/docs/usage")
+    ]
+
+    for bad, code in (
+        ({"url": "ftp://example.com/x"}, "invalid_url"),
+        ({"url": clean_site.url("/"), "search": 5}, "invalid_request"),
+        ({"url": clean_site.url("/"), "limit": 0}, "invalid_request"),
+        ({"url": clean_site.url("/"), "limit": 10001}, "invalid_request"),
+        ({"url": clean_site.url("/"), "sitemap": "sometimes"}, "invalid_request"),
+        ({"url": clean_site.url("/"), "includeSubdomains": "yes"}, "invalid_request"),
+        ({"url": clean_site.url("/"), "includePaths": "docs"}, "invalid_request"),
+        ({"url": clean_site.url("/"), "includePaths": ["(unclosed"]}, "invalid_request"),
+        ({"url": clean_site.url("/"), "timeout": "soon"}, "invalid_request"),
+    ):
+        status, _, payload = _call(api, "POST", "/v2/map", bad)
+        assert status == 400, (bad, payload)
+        assert payload["code"] == code, (bad, payload)
+        assert isinstance(payload["error"], str)
+
+
+def test_v2_search(clean_site, api: str, app) -> None:
+    article = clean_site.url("/article")
+    install = clean_site.url("/docs/install")
+
+    def set_rows(rows: list[dict[str, str]]) -> None:
+        def fake_ddg(query: str, limit: int) -> list[dict[str, str]]:
+            return rows[:limit]
+
+        app.search_client._search_ddg = fake_ddg  # type: ignore[method-assign]
+
+    set_rows(
+        [
+            {"title": "Featured", "url": article, "snippet": "One"},
+            {"title": "Install", "url": install, "snippet": "Two"},
+            {"title": "Broken", "url": "not a url", "snippet": "Bad"},
+            {"title": "External", "url": "https://example.invalid/x", "snippet": "External"},
+        ]
+    )
+    status, _, payload = _call(api, "POST", "/v2/search", {"query": "sluice", "limit": 10})
+    assert status == 200 and payload["success"] is True
+    assert list(payload["data"].keys()) == ["web"]
+    web = payload["data"]["web"]
+    assert [item["position"] for item in web] == [1, 2, 3]
+    assert web[0] == {
+        "title": "Featured",
+        "url": article,
+        "position": 1,
+        "description": "One",
+    }
+    assert "markdown" not in web[0]
+    assert "invalid" in payload["warning"]
+
+    status, _, payload = _call(
+        api, "POST", "/v2/search", {"query": "sluice", "limit": 10, "includeDomains": ["127.0.0.1"]}
+    )
+    assert status == 200 and len(payload["data"]["web"]) == 2
+    status, _, payload = _call(
+        api, "POST", "/v2/search", {"query": "sluice", "limit": 10, "excludeDomains": ["127.0.0.1"]}
+    )
+    assert status == 200 and [item["title"] for item in payload["data"]["web"]] == ["External"]
+    status, _, payload = _call(
+        api, "POST", "/v2/search", {"query": "sluice", "limit": 10, "includeDomains": ["example.invalid"]}
+    )
+    assert status == 200 and [item["title"] for item in payload["data"]["web"]] == ["External"]
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/search",
+        {"query": "x", "includeDomains": ["a.com"], "excludeDomains": ["b.com"]},
+    )
+    assert status == 400 and payload["code"] == "invalid_request"
+
+    set_rows(
+        [
+            {"title": "Featured", "url": article, "snippet": "One"},
+            {"title": "Install", "url": install, "snippet": "Two"},
+        ]
+    )
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/search",
+        {"query": "sluice", "limit": 10, "scrapeOptions": {"onlyMainContent": True}},
+    )
+    assert status == 200
+    assert all("markdown" not in item for item in payload["data"]["web"])
+    assert "warning" not in payload
+
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/search",
+        {
+            "query": "sluice",
+            "limit": 2,
+            "scrapeOptions": {"formats": ["markdown", "links"], "onlyMainContent": True},
+        },
+    )
+    assert status == 200
+    web = payload["data"]["web"]
+    assert len(web) == 2
+    assert web[0]["title"] == "The Sluice Article"
+    assert web[0]["markdown"].startswith("# The Sluice Article")
+    assert web[0]["metadata"]["sourceURL"] == article
+    assert all(isinstance(link, str) for link in web[0]["links"])
+    assert web[0]["position"] == 1 and "escalation" in web[0]
+    assert web[1]["markdown"].startswith("# Installation")
+
+    status, _, payload = _call(
+        api, "POST", "/v2/search", {"query": "sluice", "limit": 1, "scrape": True}
+    )
+    assert status == 200 and payload["data"]["web"][0]["markdown"].startswith("# The Sluice Article")
+
+    set_rows(
+        [
+            {"title": "Missing", "url": clean_site.url("/status/404"), "snippet": "Missing page"},
+            {"title": "Featured", "url": article, "snippet": "One"},
+        ]
+    )
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/search",
+        {"query": "sluice", "limit": 2, "scrapeOptions": {"formats": ["markdown"]}},
+    )
+    assert status == 200
+    assert "markdown" not in payload["data"]["web"][0]
+    assert payload["data"]["web"][0]["position"] == 1
+    assert payload["data"]["web"][1]["markdown"].startswith("# The Sluice Article")
+    assert "Failed to scrape" in payload["warning"]
+
+    def raise_if_called(query: str, limit: int) -> list[dict[str, str]]:
+        raise AssertionError("search engine should not be called")
+
+    app.search_client._search_ddg = raise_if_called  # type: ignore[method-assign]
+    status, _, payload = _call(
+        api, "POST", "/v2/search", {"query": "sluice", "sources": ["news"]}
+    )
+    assert status == 200 and payload["data"] == {"news": []}
+    assert "news" in payload["warning"]
+
+    set_rows([{"title": "Featured", "url": article, "snippet": "One"}])
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/search",
+        {
+            "query": "sluice",
+            "sources": [{"type": "web"}, "images"],
+            "tbs": "qdr:d",
+            "location": "US",
+            "country": "us",
+            "categories": ["github"],
+        },
+    )
+    assert status == 200
+    assert list(payload["data"].keys()) == ["web", "images"]
+    assert payload["data"]["images"] == [] and payload["data"]["web"]
+    for fragment in ("images", "tbs", "location", "country", "categories"):
+        assert fragment in payload["warning"]
+
+    for bad in (
+        {},
+        {"query": ""},
+        {"query": "x" * 501},
+        {"query": "x", "limit": 0},
+        {"query": "x", "limit": 101},
+        {"query": "x", "limit": "5"},
+        {"query": "x", "sources": "web"},
+        {"query": "x", "sources": [5]},
+        {"query": "x", "scrapeOptions": "yes"},
+        {"query": "x", "engine": 7},
+        {"query": "x", "includeDomains": "example.com"},
+        {"query": "x", "excludeDomains": [1]},
+    ):
+        status, _, payload = _call(api, "POST", "/v2/search", bad)
+        assert status == 400, (bad, payload)
+        assert payload["code"] == "invalid_request"
+        assert isinstance(payload["error"], str)
+
+    from sluice.errors import SearchError
+
+    def failing(query: str, limit: int) -> list[dict[str, str]]:
+        raise SearchError("boom")
+
+    app.search_client._search_ddg = failing  # type: ignore[method-assign]
+    status, _, payload = _call(api, "POST", "/v2/search", {"query": "sluice"})
+    assert status == 502 and payload["success"] is False
+    assert payload["code"] == "search_error" and payload["error"] == "boom"
+
+
+def test_v2_crawl_lifecycle_errors_and_active(clean_site, api: str, app) -> None:
+    status, _, started = _call(
+        api,
+        "POST",
+        "/v2/crawl",
+        {
+            "url": clean_site.url("/"),
+            "limit": 3,
+            "maxDepth": 1,
+            "concurrency": 1,
+            "sitemap": "skip",
+            "scrapeOptions": {"formats": ["markdown", "html", "rawHtml", "links"]},
+        },
+    )
+    assert status == 200 and started["success"] is True
+    job_id = started["id"]
+    assert started["url"] == f"{api}/v2/crawl/{job_id}"
+    final = _poll_v2(api, f"/v2/crawl/{job_id}")
+    assert final["status"] == "completed"
+    assert final["total"] == 3 and final["completed"] == 3 and final["creditsUsed"] == 0
+    assert final["next"] is None
+    assert final["createdAt"].endswith("Z") and final["completedAt"].endswith("Z")
+    assert final["expiresAt"].endswith("Z")
+    assert isinstance(final["duration"], (int, float)) and final["duration"] >= 0
+    pages = final["data"]
+    assert [page["metadata"]["sourceURL"] for page in pages] == [
+        clean_site.url("/"),
+        clean_site.url("/article"),
+        clean_site.url("/docs/"),
+    ]
+    assert pages[0]["metadata"]["title"] == "Example Site — Home"
+    assert pages[0]["markdown"] and "<html" in pages[0]["html"]
+    assert pages[0]["rawHtml"].lstrip().lower().startswith("<!doctype html>")
+    assert all(isinstance(link, str) for link in pages[0]["links"])
+    assert "escalation" in final
+    status, _, errs = _call(api, "GET", f"/v2/crawl/{job_id}/errors")
+    assert status == 200 and errs == {"success": True, "errors": [], "robotsBlocked": []}
+
+    # Host/proxy-aware absolute status URLs and warning propagation.
+    status, _, warned = _call(
+        api,
+        "POST",
+        "/v2/crawl",
+        {
+            "url": clean_site.url("/tiny"),
+            "limit": 1,
+            "maxDepth": 0,
+            "sitemap": "skip",
+            "scrapeOptions": {
+                "formats": ["markdown", "summary"],
+                "actions": [{"type": "click"}],
+                "waitFor": 100,
+            },
+        },
+        {"X-Forwarded-Proto": "https"},
+    )
+    assert status == 200 and warned["url"].startswith("https://127.0.0.1:")
+    warned_final = _poll_v2(api, f"/v2/crawl/{warned['id']}")
+    assert warned_final["status"] == "completed"
+    for fragment in ("summary", "actions", "waitFor"):
+        assert fragment in warned_final["warning"]
+
+    # Failed crawl synthesizes an error and robotsBlocked entry.
+    status, _, failed = _call(
+        api,
+        "POST",
+        "/v2/crawl",
+        {
+            "url": clean_site.url("/private/secret"),
+            "limit": 1,
+            "maxDepth": 0,
+            "sitemap": "skip",
+            "respectRobots": True,
+        },
+    )
+    assert status == 200
+    failed_final = _poll_v2(api, f"/v2/crawl/{failed['id']}")
+    assert failed_final["status"] == "failed"
+    assert "robots" in failed_final["error"]
+    status, _, errs = _call(api, "GET", f"/v2/crawl/{failed['id']}/errors")
+    assert status == 200 and errs["success"] is True
+    secret = clean_site.url("/private/secret")
+    assert errs["robotsBlocked"] == [secret]
+    assert errs["errors"][0]["url"] == secret
+    assert errs["errors"][0]["code"] == "robots_disallowed"
+    assert errs["errors"][0]["error"] and errs["errors"][0]["timestamp"].endswith("Z")
+
+    # Active listing and cancellation semantics.
+    running_id = app.storage.create_job("crawl", {"url": clean_site.url("/"), "max_pages": 1})
+    status, _, active = _call(api, "GET", "/v2/crawl/active")
+    assert status == 200 and active["success"] is True
+    row = next(item for item in active["crawls"] if item["id"] == running_id)
+    assert row["teamId"] == "local"
+    assert row["url"] == clean_site.url("/") and isinstance(row["options"], dict)
+    assert job_id not in [item["id"] for item in active["crawls"]]
+    status, _, payload = _call(api, "DELETE", f"/v2/crawl/{running_id}")
+    assert status == 200 and payload == {"status": "cancelled"}
+    assert app.storage.is_cancel_requested(running_id) is True
+    status, _, payload = _call(api, "DELETE", f"/v2/crawl/{job_id}")
+    assert status == 409 and payload["success"] is False and payload["code"] == "conflict"
+    assert isinstance(payload["error"], str)
+    status, _, payload = _call(api, "DELETE", "/v2/crawl/does-not-exist")
+    assert status == 404 and payload["code"] == "not_found"
+
+    for bad, code in (
+        ({"url": "ftp://example.com/x"}, "invalid_url"),
+        ({"url": ""}, "invalid_request"),
+        ({"url": clean_site.url("/"), "limit": 0}, "invalid_request"),
+        ({"url": clean_site.url("/"), "limit": 501}, "invalid_request"),
+        ({"url": clean_site.url("/"), "maxDiscoveryDepth": 99}, "invalid_request"),
+        ({"url": clean_site.url("/"), "concurrency": 0}, "invalid_request"),
+        ({"url": clean_site.url("/"), "concurrency": 17}, "invalid_request"),
+        ({"url": clean_site.url("/"), "sitemap": "sometimes"}, "invalid_request"),
+        ({"url": clean_site.url("/"), "excludePaths": ["(unclosed"]}, "invalid_request"),
+        ({"url": clean_site.url("/"), "scrapeOptions": "bad"}, "invalid_request"),
+    ):
+        status, _, payload = _call(api, "POST", "/v2/crawl", bad)
+        assert status == 400, (bad, payload)
+        assert payload["code"] == code, (bad, payload)
+        assert payload["success"] is False and isinstance(payload["error"], str)
+
+
+def test_v2_batch_lifecycle_errors_and_invalid_urls(clean_site, api: str, app) -> None:
+    from sluice.firecrawl_compat import execute_batch_job
+
+    article = clean_site.url("/article")
+    urls = [article, clean_site.url("/status/404"), clean_site.url("/plain.txt")]
+    status, _, started = _call(
+        api,
+        "POST",
+        "/v2/batch/scrape",
+        {
+            "urls": urls,
+            "formats": ["markdown", "html"],
+            "concurrency": 2,
+            "chunk": True,
+            "maxChars": 300,
+        },
+    )
+    assert status == 200 and started["success"] is True
+    job_id = started["id"]
+    assert started["url"] == f"{api}/v2/batch/scrape/{job_id}"
+    assert "invalidURLs" not in started
+    final = _poll_v2(api, f"/v2/batch/scrape/{job_id}")
+    assert final["status"] == "completed"
+    assert final["total"] == 3 and final["completed"] == 2 and final["failed"] == 1
+    assert final["creditsUsed"] == 0 and final["next"] is None
+    assert final["createdAt"].endswith("Z") and final["completedAt"].endswith("Z")
+    assert final["expiresAt"].endswith("Z") and isinstance(final["duration"], (int, float))
+    data = final["data"]
+    assert [doc["metadata"]["sourceURL"] for doc in data] == [article, clean_site.url("/plain.txt")]
+    assert data[0]["markdown"].startswith("# The Sluice Article")
+    assert "<article" in data[0]["html"] and data[0]["chunks"]
+    assert data[1]["markdown"] == "Hello plain text.\nSecond line."
+    assert "escalation" in final
+    status, _, errs = _call(api, "GET", f"/v2/batch/scrape/{job_id}/errors")
+    assert status == 200 and errs["success"] is True and errs["robotsBlocked"] == []
+    assert len(errs["errors"]) == 1
+    assert errs["errors"][0]["url"] == urls[1]
+    assert errs["errors"][0]["code"] == "http_error"
+    assert errs["errors"][0]["error"] and errs["errors"][0]["id"]
+    assert errs["errors"][0]["timestamp"].endswith("Z")
+
+    # Nested scrapeOptions, html-only formats, warning propagation and https URL.
+    status, _, nested = _call(
+        api,
+        "POST",
+        "/v2/batch/scrape",
+        {
+            "urls": [article],
+            "scrapeOptions": {
+                "formats": ["html", "summary"],
+                "actions": [{"type": "click"}],
+                "waitFor": 100,
+            },
+        },
+        {"X-Forwarded-Proto": "https"},
+    )
+    assert status == 200 and nested["url"].startswith("https://127.0.0.1:")
+    nested_final = _poll_v2(api, f"/v2/batch/scrape/{nested['id']}")
+    assert nested_final["status"] == "completed"
+    assert "html" in nested_final["data"][0]
+    assert "markdown" not in nested_final["data"][0]
+    for fragment in ("summary", "actions", "waitFor"):
+        assert fragment in nested_final["warning"]
+
+    # ignoreInvalidURLs skips bad URLs and reports them.
+    status, _, ignored = _call(
+        api,
+        "POST",
+        "/v2/batch/scrape",
+        {"urls": [article, "not a url", "ftp://example.com/x"], "ignoreInvalidURLs": True},
+    )
+    assert status == 200 and ignored["success"] is True
+    assert ignored["invalidURLs"] == ["not a url", "ftp://example.com/x"]
+    ignored_final = _poll_v2(api, f"/v2/batch/scrape/{ignored['id']}")
+    assert ignored_final["status"] == "completed"
+    assert ignored_final["total"] == 1 and ignored_final["completed"] == 1
+    assert ignored_final["failed"] == 0 and len(ignored_final["data"]) == 1
+    status, _, errs = _call(api, "GET", f"/v2/batch/scrape/{ignored['id']}/errors")
+    assert status == 200 and errs["errors"] == [] and errs["robotsBlocked"] == []
+
+    status, _, payload = _call(
+        api, "POST", "/v2/batch/scrape", {"urls": [article, "not a url"]}
+    )
+    assert status == 400 and payload["code"] == "invalid_url"
+    assert payload["details"]["invalidURLs"] == ["not a url"]
+    status, _, payload = _call(
+        api,
+        "POST",
+        "/v2/batch/scrape",
+        {"urls": ["not a url", "ftp://example.com/x"], "ignoreInvalidURLs": True},
+    )
+    assert status == 400 and payload["code"] == "invalid_url"
+
+    for bad in (
+        {},
+        {"urls": []},
+        {"urls": "x"},
+        {"urls": [5]},
+        {"urls": ["https://example.com"] * 201},
+        {"urls": [article], "concurrency": 0},
+        {"urls": [article], "concurrency": 17},
+        {"urls": [article], "formats": "markdown"},
+        {"urls": [article], "actions": "click"},
+    ):
+        status, _, payload = _call(api, "POST", "/v2/batch/scrape", bad)
+        assert status == 400, (bad, payload)
+        assert payload["code"] == "invalid_request"
+        assert isinstance(payload["error"], str)
+
+    # Cancellation semantics: terminal 200 status, active 200 cancelled, missing 404.
+    status, _, payload = _call(api, "DELETE", f"/v2/batch/scrape/{job_id}")
+    assert status == 200 and payload == {"status": "completed"}
+    running_id = app.storage.create_job(
+        "batch_scrape", {"urls": [article], "concurrency": 1}
+    )
+    status, _, payload = _call(api, "DELETE", f"/v2/batch/scrape/{running_id}")
+    assert status == 200 and payload == {"status": "cancelled"}
+    assert app.storage.is_cancel_requested(running_id) is True
+    status, _, payload = _call(api, "DELETE", "/v2/batch/scrape/missing")
+    assert status == 404 and payload["code"] == "not_found"
+
+    # Pre-cancelled background execution finishes cancelled with empty data.
+    cancel_id = app.storage.create_job(
+        "batch_scrape",
+        {
+            "urls": [article, clean_site.url("/plain.txt")],
+            "concurrency": 1,
+            "include_html": False,
+            "chunk": False,
+        },
+        job_id="pre-cancelled-batch",
+    )
+    app.storage.request_cancel(cancel_id)
+    execute_batch_job(app, cancel_id, app.storage.get_job(cancel_id)["params"])
+    status, _, cancelled = _call(api, "GET", f"/v2/batch/scrape/{cancel_id}")
+    assert status == 200 and cancelled["status"] == "cancelled"
+    assert cancelled["total"] == 2 and cancelled["completed"] == 0
+    assert cancelled["data"] == [] and cancelled["completedAt"].endswith("Z")
+
+
+def test_v2_auth_and_openapi(clean_site, auth_api: str, api: str) -> None:
+    body = {"url": clean_site.url("/tiny")}
+    status, _, payload = _call(auth_api, "POST", "/v2/scrape", body)
+    assert status == 401 and payload["success"] is False
+    assert payload["code"] == "unauthorized" and isinstance(payload["error"], str)
+    status, _, payload = _call(
+        auth_api, "POST", "/v2/scrape", body, {"Authorization": "Bearer secret-key"}
+    )
+    assert status == 200 and payload["success"] is True
+    status, _, payload = _call(auth_api, "GET", "/v2/crawl/active")
+    assert status == 401 and payload["code"] == "unauthorized"
+    status, _, payload = _call(
+        auth_api, "GET", "/v2/crawl/active", headers={"X-API-Key": "secret-key"}
+    )
+    assert status == 200 and payload["success"] is True
+    status, _, payload = _call(auth_api, "GET", "/v2/crawl/missing")
+    assert status == 401
+    status, _, payload = _call(
+        auth_api, "GET", "/v2/crawl/missing", headers={"Authorization": "Bearer secret-key"}
+    )
+    assert status == 404 and payload["code"] == "not_found"
+    status, _, payload = _call(auth_api, "DELETE", "/v2/crawl/missing")
+    assert status == 401
+    status, _, payload = _call(auth_api, "POST", "/v2/unknown", {"x": 1})
+    assert status == 404 and payload["code"] == "not_found"
+    status, _, payload = _call(auth_api, "GET", "/v2/unknown")
+    assert status == 401
+    assert _call(auth_api, "GET", "/health")[0] == 200
+    assert _call(auth_api, "GET", "/")[0] == 200
+    assert _call(auth_api, "GET", "/v1/openapi.json")[0] == 200
+    assert _call(auth_api, "OPTIONS", "/v2/scrape")[0] == 204
+
+    status, _, spec = _call(api, "GET", "/v1/openapi.json")
+    assert status == 200 and spec["openapi"] == "3.0.3"
+    for route in (
+        "/v2/scrape",
+        "/v2/crawl",
+        "/v2/crawl/active",
+        "/v2/crawl/{id}",
+        "/v2/crawl/{id}/errors",
+        "/v2/map",
+        "/v2/search",
+        "/v2/batch/scrape",
+        "/v2/batch/scrape/{id}",
+        "/v2/batch/scrape/{id}/errors",
+    ):
+        assert route in spec["paths"], route
+    status, _, landing = _call(api, "GET", "/")
+    assert status == 200 and b"<title>Sluice API</title>" in landing
+    assert b"/v2/scrape" in landing and b"Firecrawl" in landing

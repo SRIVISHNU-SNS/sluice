@@ -16,6 +16,22 @@ from urllib.parse import unquote, urlsplit
 from .client import Sluice
 from .errors import ConfigError, SluiceError
 from .escalation import normalize_mode
+from .firecrawl_compat import (
+    CompatError,
+    build_batch_status,
+    build_crawl_status,
+    build_errors_payload,
+    build_map_payload,
+    execute_batch_job,
+    map_job_status,
+    parse_batch_request,
+    parse_crawl_request,
+    parse_map_request,
+    parse_scrape_request,
+    parse_search_request,
+    run_compat_search,
+    sluice_doc_to_firecrawl,
+)
 from .markdown import with_frontmatter
 from .version import __version__
 
@@ -145,6 +161,11 @@ _LANDING_HTML = """<!doctype html>
           <tr><td class="m">POST</td><td class="e">/v1/kb/index</td><td class="p">Index a URL into the local knowledge base</td></tr>
           <tr><td class="m">POST</td><td class="e">/v1/kb/search</td><td class="p">BM25 search over indexed chunks</td></tr>
           <tr><td class="m">GET</td><td class="e">/v1/jobs</td><td class="p">List recent crawl jobs</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v2/scrape</td><td class="p">Firecrawl-compatible scrape with metadata and format aliases</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v2/crawl</td><td class="p">Firecrawl-compatible async crawl, status, errors and cancel</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v2/map</td><td class="p">Firecrawl-compatible URL discovery with sitemap options</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v2/search</td><td class="p">Firecrawl-compatible web search with optional scraping</td></tr>
+          <tr><td class="m">POST</td><td class="e">/v2/batch/scrape</td><td class="p">Firecrawl-compatible async batch scrape jobs</td></tr>
           <tr><td class="m">GET</td><td class="e">/health</td><td class="p">Liveness probe</td></tr>
           <tr><td class="m">GET</td><td class="e">/v1/openapi.json</td><td class="p">OpenAPI description</td></tr>
         </tbody>
@@ -157,7 +178,8 @@ _LANDING_HTML = """<!doctype html>
 curl -s http://HOST:PORT/v1/scrape \\
   -H "Content-Type: application/json" \\
   -d '{"url": "https://example.com"}'</pre>
-      <p style="margin-top:1rem">Every response wraps its payload as <code>{ "success": true, "data": ... }</code>. See <code>/v1/openapi.json</code> for the full schema.</p>
+      <p style="margin-top:1rem">Every <code>/v1</code> response wraps its payload as <code>{ "success": true, "data": ... }</code>. See <code>/v1/openapi.json</code> for the full schema.</p>
+      <p><strong>Firecrawl-compatible <code>/v2</code>.</strong> Point the official Firecrawl SDK at this server with <code>Firecrawl(api_url="http://HOST:PORT")</code>. The <code>/v2/scrape</code>, <code>/v2/crawl</code>, <code>/v2/map</code>, <code>/v2/search</code> and <code>/v2/batch/scrape</code> routes accept Firecrawl request shapes and return Firecrawl-style documents, metadata and error envelopes.</p>
       <p><strong>Local by default.</strong> Binds to <code>127.0.0.1</code>, stores state in one SQLite file, and needs no API key unless you enable auth.</p>
       <p><strong>Adaptive escalation.</strong> A zero-overhead stdlib fast path runs first; JavaScript shells, challenge pages and empty app roots can escalate to a local headless browser or an optional Firecrawl-compatible cloud renderer. Pass <code>escalate</code> and <code>maxEscalations</code> to control it, and inspect <code>data.escalation</code> for the tier and reason.</p>
       <div class="links">
@@ -320,10 +342,28 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             error["details"] = details
         self._json(status, {"success": False, "error": error})
 
-    def _authorized(self) -> bool:
+    def _compat_error(
+        self, status: int, code: str, message: str, details: dict[str, Any] | None = None
+    ) -> None:
+        payload: dict[str, Any] = {"success": False, "error": message, "code": code}
+        if details:
+            payload["details"] = details
+        self._json(status, payload)
+
+    def _compat_sluice_error(self, exc: SluiceError) -> None:
+        details = dict(exc.details)
+        if exc.url and "url" not in details:
+            details["url"] = exc.url
+        if exc.status is not None and "status" not in details:
+            details["status"] = exc.status
+        if exc.retryable and "retryable" not in details:
+            details["retryable"] = True
+        self._compat_error(exc.http_status, exc.code, exc.message, details or None)
+
+    def _require_auth(self) -> None:
         expected = self.server.api_key
         if not expected:
-            return True
+            return
         header = self.headers.get("Authorization", "")
         provided = ""
         if header.lower().startswith("bearer "):
@@ -331,9 +371,18 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
         elif self.headers.get("X-API-Key"):
             provided = self.headers.get("X-API-Key", "").strip()
         if provided and secrets.compare_digest(provided, expected):
-            return True
-        self._error(401, "unauthorized", "Missing or invalid API key")
-        return False
+            return
+        raise ApiError(401, "unauthorized", "Missing or invalid API key")
+
+    def _base_url(self) -> str:
+        host = (self.headers.get("Host") or "").strip()
+        if not host:
+            address = self.server.server_address
+            host = f"{address[0]}:{address[1]}"
+        proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = "http"
+        return f"{proto}://{host}"
 
     def _read_json(self) -> dict[str, Any]:
         raw_length = self.headers.get("Content-Length")
@@ -375,6 +424,7 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
     def _dispatch(self, method: str) -> None:
+        path = ""
         try:
             path = urlsplit(self.path).path
             if len(path) > 1 and path.endswith("/"):
@@ -385,17 +435,28 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
                 self._route_post(path)
             else:
                 self._route_delete(path)
+        except CompatError as exc:
+            self._compat_error(exc.status, exc.code, exc.message, exc.details)
         except ApiError as exc:
-            self._error(exc.status, exc.code, exc.message, exc.details)
+            if path == "/v2" or path.startswith("/v2/"):
+                self._compat_error(exc.status, exc.code, exc.message, exc.details)
+            else:
+                self._error(exc.status, exc.code, exc.message, exc.details)
         except SluiceError as exc:
-            details = exc.to_dict()
-            self._error(exc.http_status, exc.code, exc.message, details)
+            if path == "/v2" or path.startswith("/v2/"):
+                self._compat_sluice_error(exc)
+            else:
+                details = exc.to_dict()
+                self._error(exc.http_status, exc.code, exc.message, details)
         except (BrokenPipeError, ConnectionResetError):  # pragma: no cover
             pass
         except Exception as exc:  # noqa: BLE001
             if self.server.verbose:
                 traceback.print_exc()
-            self._error(500, "internal_error", f"Internal server error: {exc}")
+            if path == "/v2" or path.startswith("/v2/"):
+                self._compat_error(500, "internal_error", f"Internal server error: {exc}")
+            else:
+                self._error(500, "internal_error", f"Internal server error: {exc}")
 
     # -- GET routes -------------------------------------------------------
     def _route_get(self, path: str) -> None:
@@ -419,10 +480,13 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             self._json(200, openapi_spec(self.server.api_key is not None))
             return
 
+        if path == "/v2" or path.startswith("/v2/"):
+            self._require_auth()
+            self._route_get_v2(path)
+            return
         if not path.startswith("/v1/"):
             raise ApiError(404, "not_found", f"No route for GET {path}")
-        if not self._authorized():
-            return
+        self._require_auth()
 
         if path == "/v1/jobs":
             self._json(200, {"success": True, "jobs": app.storage.list_jobs(limit=50)})
@@ -475,6 +539,64 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             return
         raise ApiError(404, "not_found", f"No route for GET {path}")
 
+    def _route_get_v2(self, path: str) -> None:
+        app = self.server.app
+        if path == "/v2/crawl/active":
+            crawls: list[dict[str, Any]] = []
+            for job in app.storage.list_jobs(limit=100000):
+                if job["kind"] != "crawl" or job["status"] not in ("running", "pending"):
+                    continue
+                params = job.get("params") if isinstance(job.get("params"), dict) else {}
+                crawls.append(
+                    {
+                        "id": job["id"],
+                        "teamId": "local",
+                        "url": str(params.get("url") or ""),
+                        "options": params,
+                    }
+                )
+            self._json(200, {"success": True, "crawls": crawls})
+            return
+        if path.startswith("/v2/crawl/"):
+            remainder = path[len("/v2/crawl/") :]
+            if remainder.endswith("/errors"):
+                job_id = unquote(remainder[: -len("/errors")])
+                if not job_id or "/" in job_id:
+                    raise ApiError(404, "not_found", f"No route for GET {path}")
+                job = app.storage.get_job(job_id)
+                if job is None or job["kind"] != "crawl":
+                    raise ApiError(404, "not_found", f"Crawl job not found: {job_id}")
+                self._json(200, build_errors_payload(job))
+                return
+            job_id = unquote(remainder)
+            if not job_id or "/" in job_id:
+                raise ApiError(404, "not_found", f"No route for GET {path}")
+            job = app.storage.get_job(job_id)
+            if job is None or job["kind"] != "crawl":
+                raise ApiError(404, "not_found", f"Crawl job not found: {job_id}")
+            self._json(200, build_crawl_status(job))
+            return
+        if path.startswith("/v2/batch/scrape/"):
+            remainder = path[len("/v2/batch/scrape/") :]
+            if remainder.endswith("/errors"):
+                job_id = unquote(remainder[: -len("/errors")])
+                if not job_id or "/" in job_id:
+                    raise ApiError(404, "not_found", f"No route for GET {path}")
+                job = app.storage.get_job(job_id)
+                if job is None or job["kind"] != "batch_scrape":
+                    raise ApiError(404, "not_found", f"Batch scrape job not found: {job_id}")
+                self._json(200, build_errors_payload(job))
+                return
+            job_id = unquote(remainder)
+            if not job_id or "/" in job_id:
+                raise ApiError(404, "not_found", f"No route for GET {path}")
+            job = app.storage.get_job(job_id)
+            if job is None or job["kind"] != "batch_scrape":
+                raise ApiError(404, "not_found", f"Batch scrape job not found: {job_id}")
+            self._json(200, build_batch_status(job))
+            return
+        raise ApiError(404, "not_found", f"No route for GET {path}")
+
     # -- POST routes ------------------------------------------------------
     def _route_post(self, path: str) -> None:
         known = {
@@ -487,12 +609,31 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             "/v1/kb/index",
             "/v1/kb/search",
         }
-        if path not in known:
+        v2_known = {
+            "/v2/scrape",
+            "/v2/map",
+            "/v2/search",
+            "/v2/crawl",
+            "/v2/batch/scrape",
+        }
+        if path not in known and path not in v2_known:
             raise ApiError(404, "not_found", f"No route for POST {path}")
-        if not self._authorized():
-            return
+        self._require_auth()
         body = self._read_json()
         app = self.server.app
+
+        if path in v2_known:
+            if path == "/v2/scrape":
+                self._post_v2_scrape(body)
+            elif path == "/v2/map":
+                self._post_v2_map(body)
+            elif path == "/v2/search":
+                self._post_v2_search(body)
+            elif path == "/v2/crawl":
+                self._post_v2_crawl(body)
+            elif path == "/v2/batch/scrape":
+                self._post_v2_batch(body)
+            return
 
         if path == "/v1/scrape":
             self._post_scrape(body)
@@ -697,12 +838,124 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
         thread.start()
         self._json(202, {"success": True, "id": job_id, "status": "running", "url": f"/v1/crawl/{job_id}"})
 
+    # -- Firecrawl-compatible v2 routes ----------------------------------
+    def _post_v2_scrape(self, body: dict[str, Any]) -> None:
+        app = self.server.app
+        req = parse_scrape_request(body)
+        opts = req.options
+        doc = app.scrape(
+            req.url,
+            formats=["markdown"],
+            only_main=opts.only_main,
+            include_html=opts.include_html,
+            respect_robots=opts.respect_robots,
+            cache=opts.cache,
+            cache_ttl=opts.cache_ttl,
+            index=opts.index,
+            chunk=opts.chunk,
+            max_chars=opts.max_chars,
+            overlap=opts.overlap,
+            escalate=opts.escalate,
+            max_escalations=opts.max_escalations,
+        )
+        data = sluice_doc_to_firecrawl(
+            doc,
+            opts.plan,
+            source_url=req.url,
+            warnings=opts.warnings,
+            frontmatter=opts.frontmatter,
+            chunk=opts.chunk,
+        )
+        self._json(200, {"success": True, "data": data})
+
+    def _post_v2_map(self, body: dict[str, Any]) -> None:
+        app = self.server.app
+        req = parse_map_request(body)
+        kwargs = dict(req.map_kwargs)
+        requested_limit = int(kwargs["limit"])
+        if req.sitemap_only or req.ignore_query_parameters:
+            expanded = max(requested_limit * 5, requested_limit + 50)
+            kwargs["limit"] = min(10000, expanded)
+        entries = app.map(req.url, **kwargs)
+        self._json(200, build_map_payload(entries, req))
+
+    def _post_v2_search(self, body: dict[str, Any]) -> None:
+        req = parse_search_request(body)
+        self._json(200, run_compat_search(self.server.app, req))
+
+    def _post_v2_crawl(self, body: dict[str, Any]) -> None:
+        app = self.server.app
+        req = parse_crawl_request(body)
+        job_id = uuid.uuid4().hex
+        params = dict(req.crawl_kwargs)
+        params.update(
+            {
+                "url": req.url,
+                "formats": req.options.raw_formats,
+                "compat_warnings": list(req.warnings),
+                "frontmatter": req.options.frontmatter,
+            }
+        )
+        app.storage.create_job("crawl", params, job_id=job_id)
+
+        def run_job() -> None:
+            try:
+                app.crawl(req.url, job_id=job_id, **req.crawl_kwargs)
+            except Exception as exc:  # noqa: BLE001
+                app.storage.update_job(job_id, status="failed", error=app._error_payload(exc))
+
+        thread = threading.Thread(target=run_job, name=f"sluice-crawl-{job_id[:8]}", daemon=True)
+        thread.start()
+        self._json(
+            200,
+            {
+                "success": True,
+                "id": job_id,
+                "url": self._base_url() + f"/v2/crawl/{job_id}",
+            },
+        )
+
+    def _post_v2_batch(self, body: dict[str, Any]) -> None:
+        app = self.server.app
+        req = parse_batch_request(body)
+        job_id = uuid.uuid4().hex
+        params = dict(req.batch_kwargs)
+        params.update(
+            {
+                "urls": list(req.urls),
+                "formats": req.options.raw_formats,
+                "compat_warnings": list(req.warnings),
+                "frontmatter": req.options.frontmatter,
+            }
+        )
+        app.storage.create_job("batch_scrape", params, job_id=job_id)
+
+        def run_batch() -> None:
+            try:
+                execute_batch_job(app, job_id, params)
+            except Exception as exc:  # noqa: BLE001
+                app.storage.update_job(job_id, status="failed", error=app._error_payload(exc))
+
+        thread = threading.Thread(target=run_batch, name=f"sluice-batch-{job_id[:8]}", daemon=True)
+        thread.start()
+        payload: dict[str, Any] = {
+            "success": True,
+            "id": job_id,
+            "url": self._base_url() + f"/v2/batch/scrape/{job_id}",
+        }
+        if req.invalid_urls:
+            payload["invalidURLs"] = list(req.invalid_urls)
+        self._json(200, payload)
+
     # -- DELETE routes ----------------------------------------------------
     def _route_delete(self, path: str) -> None:
+        if path == "/v2" or path.startswith("/v2/"):
+            self._require_auth()
+            self._route_delete_v2(path)
+            return
         if not path.startswith("/v1/"):
             raise ApiError(404, "not_found", f"No route for DELETE {path}")
-        if not self._authorized():
-            return
+        self._require_auth()
         app = self.server.app
         if path.startswith("/v1/crawl/"):
             job_id = unquote(path[len("/v1/crawl/") :])
@@ -729,6 +982,37 @@ class SluiceRequestHandler(BaseHTTPRequestHandler):
             return
         raise ApiError(404, "not_found", f"No route for DELETE {path}")
 
+    def _route_delete_v2(self, path: str) -> None:
+        app = self.server.app
+        if path.startswith("/v2/crawl/"):
+            remainder = path[len("/v2/crawl/") :]
+            job_id = unquote(remainder)
+            if not job_id or "/" in job_id:
+                raise ApiError(404, "not_found", f"No route for DELETE {path}")
+            job = app.storage.get_job(job_id)
+            if job is None or job["kind"] != "crawl":
+                raise ApiError(404, "not_found", f"Crawl job not found: {job_id}")
+            if job["status"] not in ("running", "pending"):
+                raise CompatError(409, "conflict", f"Crawl job is already {job['status']}")
+            app.storage.request_cancel(job_id)
+            self._json(200, {"status": "cancelled"})
+            return
+        if path.startswith("/v2/batch/scrape/"):
+            remainder = path[len("/v2/batch/scrape/") :]
+            job_id = unquote(remainder)
+            if not job_id or "/" in job_id:
+                raise ApiError(404, "not_found", f"No route for DELETE {path}")
+            job = app.storage.get_job(job_id)
+            if job is None or job["kind"] != "batch_scrape":
+                raise ApiError(404, "not_found", f"Batch scrape job not found: {job_id}")
+            if job["status"] in ("running", "pending"):
+                app.storage.request_cancel(job_id)
+                self._json(200, {"status": "cancelled"})
+            else:
+                self._json(200, {"status": map_job_status(str(job["status"]))})
+            return
+        raise ApiError(404, "not_found", f"No route for DELETE {path}")
+
 
 def openapi_spec(auth_enabled: bool = False) -> dict[str, Any]:
     """A compact OpenAPI 3.0 description of the Sluice REST API."""
@@ -750,6 +1034,22 @@ def openapi_spec(auth_enabled: bool = False) -> dict[str, Any]:
         "/v1/kb/search": {"post": {"summary": "Search the knowledge base", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
         "/v1/jobs": {"get": {"summary": "List crawl jobs", "responses": {"200": ok}}},
         "/v1/openapi.json": {"get": {"summary": "This document", "responses": {"200": ok}}},
+        "/v2/scrape": {"post": {"summary": "Firecrawl-compatible scrape", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v2/crawl": {"post": {"summary": "Start a Firecrawl-compatible crawl", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v2/crawl/active": {"get": {"summary": "List active crawl jobs", "responses": {"200": ok}}},
+        "/v2/crawl/{id}": {
+            "get": {"summary": "Get Firecrawl-compatible crawl status", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok}},
+            "delete": {"summary": "Cancel a Firecrawl-compatible crawl", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok}},
+        },
+        "/v2/crawl/{id}/errors": {"get": {"summary": "Get crawl errors", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok}}},
+        "/v2/map": {"post": {"summary": "Firecrawl-compatible map", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v2/search": {"post": {"summary": "Firecrawl-compatible search", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v2/batch/scrape": {"post": {"summary": "Start a Firecrawl-compatible batch scrape", "requestBody": {"content": json_body}, "responses": {"200": ok}}},
+        "/v2/batch/scrape/{id}": {
+            "get": {"summary": "Get batch scrape status", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok}},
+            "delete": {"summary": "Cancel a batch scrape", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok}},
+        },
+        "/v2/batch/scrape/{id}/errors": {"get": {"summary": "Get batch scrape errors", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}], "responses": {"200": ok}}},
     }
     spec: dict[str, Any] = {
         "openapi": "3.0.3",
@@ -759,7 +1059,8 @@ def openapi_spec(auth_enabled: bool = False) -> dict[str, Any]:
             "description": (
                 "Local-first web knowledge engine for AI agents: scrape, crawl, map, search, extract, "
                 "and a local BM25 knowledge base. Scrape/crawl/batch/extract/search/kb-index accept "
-                "optional escalation controls (escalate: auto|never|browser|cloud, maxEscalations)."
+                "optional escalation controls (escalate: auto|never|browser|cloud, maxEscalations). "
+                "Firecrawl-compatible /v2 routes expose scrape, crawl, map, search and batch/scrape."
             ),
         },
         "servers": [{"url": "http://127.0.0.1:8765"}],

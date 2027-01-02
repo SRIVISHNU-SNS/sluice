@@ -21,7 +21,7 @@ New here? Start with the [Quickstart](quickstart.md), or go straight to the
 | [Quickstart](quickstart.md) | Install, first five commands, Python/MCP/REST, where data lives |
 | [CLI reference](cli.md) | Every command, flag, output shape, exit code and error code |
 | [Python API](python-api.md) | `Sluice` client, data models, exceptions, building blocks, recipes |
-| [REST API](rest-api.md) | `sluice serve`: endpoints, fields, limits, auth, async jobs, OpenAPI |
+| [REST API](rest-api.md) | `sluice serve`: endpoints, fields, limits, auth, async jobs, OpenAPI, Firecrawl-compatible `/v2` |
 | [MCP server](mcp.md) | Host configuration, protocol methods, all seven tool schemas, resources |
 | [Extraction](extraction.md) | Rule-based schema language and LLM mode |
 | [Knowledge base](knowledge-base.md) | Indexing, heading-aware chunking, BM25 ranking, filters, RAG |

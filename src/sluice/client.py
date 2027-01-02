@@ -295,7 +295,7 @@ class Sluice:
             total=result.total,
             completed=result.completed,
             failed=result.failed,
-            result=result.to_dict(include_chunks=chunk),
+            result=result.to_dict(include_html=include_html, include_chunks=chunk),
         )
         return result
 

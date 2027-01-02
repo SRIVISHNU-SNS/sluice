@@ -14,7 +14,8 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 - **Search**: DuckDuckGo HTML (keyless) or Brave Search API, optionally scraping every result.
 - **Batch**: bounded concurrent scraping that preserves input order.
 - **Knowledge base**: heading-aware chunking, SQLite FTS5 index, BM25 ranking, URL-prefix filters, snippets.
-- **Interfaces**: CLI (`sluice`), REST (`sluice serve`), MCP (`sluice mcp`), Python (`from sluice import Sluice`).
+- **Interfaces**: CLI (`sluice`), REST (`sluice serve`) including Firecrawl-compatible `/v2/*` routes, MCP (`sluice mcp`), Python (`from sluice import Sluice`).
+- **Firecrawl-compatible REST `/v2`**: `/v2/scrape`, `/v2/crawl` (status/errors/active/cancel), `/v2/map`, `/v2/search`, `/v2/batch/scrape` accept Firecrawl SDK request shapes and return Firecrawl documents, metadata aliases, job statuses (`creditsUsed: 0`) and error envelopes; unknown cloud-only options are accepted leniently with warnings; `/v1/*` stays Sluice-native.
 
 ## Quick reference
 
@@ -29,6 +30,7 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 - Index: `sluice kb index https://example.com/docs` or `--file notes.md`
 - Query KB: `sluice kb search "how do I install" --limit 5 --json`
 - REST: `sluice serve --port 8765` → `POST /v1/scrape`, `/v1/crawl` (async), `/v1/map`, `/v1/search`, `/v1/extract`, `/v1/batch`, `/v1/kb/index`, `/v1/kb/search`; `GET /health`, `/v1/openapi.json`.
+- Firecrawl-compatible REST: point `Firecrawl(api_url="http://127.0.0.1:8765", api_key="unused")` at `sluice serve`; `POST /v2/scrape`, `/v2/crawl`, `/v2/map`, `/v2/search`, `/v2/batch/scrape`; `GET /v2/crawl/{id}`, `/{id}/errors`, `/active`; `GET/DELETE /v2/batch/scrape/{id}`.
 - MCP: `sluice mcp` (stdio JSON-RPC 2.0; tools `sluice_scrape`, `sluice_crawl`, `sluice_map`, `sluice_extract`, `sluice_search`, `sluice_kb_index`, `sluice_kb_search`; resources `sluice://kb/<doc_id>`).
 
 ## Documentation
@@ -37,7 +39,7 @@ Sluice is useful when an agent or developer needs web content as clean, determin
 - [Quickstart](docs/quickstart.md): install and first five commands
 - [CLI reference](docs/cli.md): every command, flag and exit code
 - [Python API](docs/python-api.md): `Sluice` client and data models
-- [REST API](docs/rest-api.md): endpoints, request fields, errors, auth
+- [REST API](docs/rest-api.md): endpoints, request fields, errors, auth, Firecrawl-compatible `/v2` and migration guide
 - [MCP server](docs/mcp.md): client configuration and tool schemas
 - [Extraction](docs/extraction.md): schema language and LLM mode
 - [Knowledge base](docs/knowledge-base.md): indexing, chunking, BM25 search

@@ -36,9 +36,15 @@ small, quality-first project, and items ship when they are tested and documented
       Firecrawl-compatible cloud renderer, with per-site memory + TTL rechecks,
       shared run budgets (`max_escalations`), modes `auto|never|browser|cloud`
       and per-document `escalation` transparency across CLI/REST/MCP/Python.
+- [x] **Firecrawl-compatible REST `/v2`** — `/v2/scrape`, `/v2/crawl` (status,
+      errors, active, cancel), `/v2/map`, `/v2/search` and `/v2/batch/scrape`
+      mirror Firecrawl request/response shapes so the official SDK can point at
+      `sluice serve`; cloud-only fields are accepted leniently with warnings,
+      errors use Firecrawl's envelope, jobs report `creditsUsed: 0`, and `/v1/*`
+      stays unchanged.
 - [x] **Configuration** — `sluice.toml`, environment variables, flags,
       constructor overrides, masked secrets.
-- [x] **Quality** — 285 offline tests against a local fixture site, ruff, CI on
+- [x] **Quality** — 292 offline tests against a local fixture site, ruff, CI on
       Python 3.11–3.14, MIT license, full documentation, runnable examples,
       reproducible benchmark.
 

@@ -21,7 +21,7 @@ sluice serve --host 0.0.0.0 --port 9000 --api-key "$SECRET"
 | --- | --- | --- |
 | `--host` | `127.0.0.1` | Bind address (falls back to `server_host` / `SLUICE_SERVER_HOST`) |
 | `--port` | `8765` | Bind port (falls back to `server_port` / `SLUICE_SERVER_PORT`) |
-| `--api-key` | none | Require bearer auth on `/v1/*` (falls back to `SLUICE_API_KEY` / `server.api_key`) |
+| `--api-key` | none | Require bearer auth on `/v1/*` and `/v2/*` (falls back to `SLUICE_API_KEY` / `server.api_key`) |
 
 When the server starts, `GET /` renders a small HTML index of endpoints and
 `GET /health` is an unauthenticated liveness probe:
@@ -71,6 +71,10 @@ always include `data.escalation` (tier, reason, signals, tried, memory, budget,
 errors, elapsed_ms); finished crawl jobs and batches also carry a top-level
 `escalation` summary.
 
+The `/v2/*` routes are **Firecrawl-compatible** and use Firecrawl's response
+and error envelopes instead; see [Firecrawl-compatible `/v2`](#firecrawl-compatible-v2)
+below.
+
 Errors always look like this, with an appropriate HTTP status:
 
 ```json
@@ -102,7 +106,7 @@ X-API-Key`). `OPTIONS` returns `204` without auth. All responses set
 
 ### Authentication
 
-When an API key is configured, every `/v1/*` route requires one of:
+When an API key is configured, every `/v1/*` and `/v2/*` route requires one of:
 
 ```http
 Authorization: Bearer <key>
@@ -403,6 +407,238 @@ any `error`, and for finished crawls the stored `result`.
 #### `DELETE /v1/jobs/{id}` → `{ "success": true, "deleted": true, "id": "…" }`
 
 Deletes a job record (does not stop a running crawl); unknown ids return `404`.
+
+---
+
+## Firecrawl-compatible `/v2`
+
+The `/v2/*` routes mirror Firecrawl's v2 REST shapes so existing Firecrawl SDKs
+and scripts can point at Sluice without code changes:
+
+```python
+from firecrawl import Firecrawl
+
+client = Firecrawl(api_url="http://127.0.0.1:8765", api_key="unused")
+doc = client.scrape("https://example.com", formats=["markdown", "links"])
+```
+
+- **Always available.** `/v2/*` is served alongside `/v1/*`; when `--api-key`
+  is configured it uses the same bearer / `X-API-Key` auth as `/v1/*`.
+- **Lenient on cloud-only options.** Unknown fields, managed proxies, actions,
+  `waitFor`, tag filters, custom headers and other hosted-only options are
+  accepted and ignored with a `warning` instead of rejecting the request.
+- **No credits.** Job status responses include `creditsUsed: 0`; there is no
+  `creditsUsed` field in scraped metadata and no hosted billing or expiry.
+- **Adaptive escalation.** `/v2/scrape`, `/v2/crawl` and `/v2/search` accept
+  Sluice's `escalate` / `escalationMode` and `maxEscalations` extensions and
+  return `data.escalation` on documents (plus top-level `escalation` on finished
+  crawl/batch jobs).
+- **Errors.** v2 failures use `{ "success": false, "error": "<message>",
+  "code": "<code>", "details": { ... } }`, with the same stable codes as `/v1`
+  (`invalid_request`, `invalid_url`, `not_found`, `conflict`, `unauthorized`,
+  `fetch_error`, `http_error`, `robots_disallowed`, `unsupported_content`,
+  `search_error`, …). Unknown v2 paths return `404`; when auth is enabled,
+  unknown v2 `GET`/`DELETE` paths check auth first, and unknown v2 `POST` paths
+  return `404` before auth.
+
+### `POST /v2/scrape`
+
+Request: `{ "url": "...", "formats": ["markdown"], ... }`. Supported formats are
+`markdown`, `html`, `rawHtml`, `links` (URL strings), `{"type": "links",
+"includeText": true}` / `linksWithText` (`[{url, text}]`) and `text`.
+Unsupported formats (for example `screenshot`, `summary`, `json`) are omitted
+from the document and reported in `data.warning`. Only requested formats are
+included; the default is `["markdown"]`. If every requested format is
+unsupported, it is omitted along with `markdown`.
+
+Options: `onlyMainContent` (aliases `onlyMain`, `only_main_content`,
+`only_main`), `includeHtml` (adds `html`), `respectRobots`, `cache`/`useCache`,
+`cacheTtl`, `frontmatter`, `index`, `chunk`/`chunks`, `maxChars` (aliases
+`max_chars`, `maxChunkChars`), `overlap`, `escalate`/`escalationMode`,
+`maxEscalations`. Non-empty `actions`, `waitFor > 0`, `includeTags`,
+`excludeTags`, `onlyCleanContent` and `headers` are accepted with a warning.
+
+Response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "markdown": "# Example Domain\n\n…",
+    "metadata": {
+      "sourceURL": "https://example.com",
+      "url": "https://example.com",
+      "statusCode": 200,
+      "contentType": "text/html",
+      "cacheState": "miss",
+      "title": "Example Domain",
+      "description": "…",
+      "language": "en",
+      "headings": [ { "level": 1, "text": "Example Domain" } ],
+      "jsonLd": []
+    },
+    "escalation": { "tier": "fast", "…": "…" },
+    "warning": "Unsupported format(s) ignored: screenshot"
+  }
+}
+```
+
+Metadata aliases include `sourceURL` (requested URL), `url` (final URL),
+`statusCode`, `contentType`, `cacheState` (`hit`/`miss`), `title`,
+`description`, `language`, `author`, `keywords`, `canonicalUrl`, `favicon`,
+`ogImage`, `ogTitle`, `ogDescription`, `ogUrl`, `ogSiteName`, `ogLocale`,
+`publishedTime`, `modifiedTime`, `headings` and `jsonLd`.
+
+### `POST /v2/crawl`, status, errors and cancel
+
+`POST /v2/crawl` validates synchronously and returns HTTP `200`:
+
+```json
+{
+  "success": true,
+  "id": "b2f1…",
+  "url": "http://127.0.0.1:8765/v2/crawl/b2f1…"
+}
+```
+
+The status URL is absolute, built from the `Host` header and
+`X-Forwarded-Proto` (default `http`). Request options accept Firecrawl names
+(`limit` alias `maxPages`, `maxDiscoveryDepth` alias `maxDepth`, `sitemap` =
+`include|skip|only`, `includePaths`, `excludePaths`, `allowSubdomains` /
+`includeSubdomains`, `concurrency`, `delay`, nested `scrapeOptions`) plus
+Sluice's `useSitemap`, `escalate` and `maxEscalations`.
+`respectRobots` defaults to `true`.
+
+`GET /v2/crawl/{id}` returns:
+
+```json
+{
+  "success": true,
+  "id": "b2f1…",
+  "status": "completed",
+  "total": 3,
+  "completed": 3,
+  "creditsUsed": 0,
+  "createdAt": "2027-01-02T00:00:00Z",
+  "completedAt": "2027-01-02T00:00:01Z",
+  "expiresAt": "2027-01-03T00:00:01Z",
+  "duration": 1.234,
+  "next": null,
+  "data": [ { "markdown": "…", "metadata": { "sourceURL": "…" }, "escalation": { "…": "…" } } ],
+  "warning": "…",
+  "escalation": { "…": "…" }
+}
+```
+
+- `status` is `scraping`, `completed`, `failed` or `cancelled`.
+- `data` contains converted pages in crawl order; `completedAt`, `expiresAt`
+  and `duration` (seconds) are present for terminal jobs. `escalation` is
+  included when the job stored one; `warning` only when relevant; `error` is a
+  string on failed jobs. `next` is always `null`.
+- `GET /v2/crawl/active` returns `{ "success": true, "crawls": [ { "id",
+  "teamId": "local", "url", "options" } ] }` for running/pending crawls.
+- `GET /v2/crawl/{id}/errors` returns `{ "success": true, "errors": [ { "id",
+  "url", "error", "code", "timestamp" } ], "robotsBlocked": [urls] }`. A failed
+  job synthesizes an error entry; robots-blocked URLs use code
+  `robots_disallowed`.
+- `DELETE /v2/crawl/{id}` cancels a running/pending crawl and returns HTTP `200`
+  `{ "status": "cancelled" }`. Deleting a finished/failed/cancelled crawl
+  returns `409 conflict`; unknown ids return `404`.
+
+### `POST /v2/batch/scrape`
+
+Starts an async batch job (max 200 URLs) and returns HTTP `200`
+`{ "success": true, "id", "url" }`, where `url` is the absolute batch status
+URL. Options accept top-level or nested `scrapeOptions`, `formats`,
+`concurrency` (aliases `maxConcurrency`, `max_concurrency`, default 4, 1–16),
+`ignoreInvalidURLs`, and the same scrape/escalation options as `/v2/scrape`.
+
+- With `ignoreInvalidURLs: false` (default), any invalid URL rejects the whole
+  request with `400 invalid_url` and `details.invalidURLs`.
+- With `ignoreInvalidURLs: true`, invalid URLs are skipped, reported as
+  top-level `invalidURLs` in the start response, and omitted from the job;
+  an all-invalid list still returns `400 invalid_url`.
+- `GET /v2/batch/scrape/{id}` returns the crawl status shape plus `failed`.
+- `GET /v2/batch/scrape/{id}/errors` has the same errors shape.
+- `DELETE /v2/batch/scrape/{id}` returns `{ "status": "cancelled" }` for an
+  active job, or `{ "status": "<current status>" }` for a terminal job; unknown
+  ids return `404`.
+
+### `POST /v2/map`
+
+Request: `{ "url": "...", "limit": 100, "search": "...", "sitemap":
+"include|skip|only", "includeSubdomains": false, "ignoreQueryParameters":
+false, "timeout": 5000 }`. Sluice extensions include `useSitemap`, `deep`,
+`includePaths`, `excludePaths`, `respectRobots` (default `true`),
+`allowSubdomains` and `maxFetch`. `limit` is 1–10000 (default 100).
+
+Response: `{ "success": true, "links": [ { "url": "...", "title": "…" } ],
+"sitemapFound": true }`. `source` is not included; `title` appears when known.
+`sitemap: "only"` keeps only sitemap-sourced entries;
+`ignoreQueryParameters` deduplicates URLs with the same scheme/host/path.
+
+### `POST /v2/search`
+
+Request: `{ "query": "...", "limit": 10, "sources": ["web"], ... }`. `query` is
+at most 500 characters; `limit` is 1–100 (default 10). `sources` accepts strings
+or `{ "type": "web" }` objects. Non-web sources (for example `news`, `images`)
+return empty arrays and a `warning`; the web engine is not called if `web` is
+not requested. `includeDomains` / `excludeDomains` use suffix matching and are
+mutually exclusive (both sets non-empty → `400 invalid_request`). Firecrawl
+options `tbs`, `location`, `country` and `categories` are accepted with a
+warning; Sluice's `engine` is honored.
+
+Results are returned unscraped unless `scrape: true` or nested `scrapeOptions`
+includes `formats`. Response:
+
+```json
+{
+  "success": true,
+  "data": {
+    "web": [
+      { "title": "Example", "url": "https://example.com", "position": 1, "description": "…" },
+      {
+        "title": "Example",
+        "description": "…",
+        "url": "https://example.com",
+        "position": 2,
+        "markdown": "# Example\n\n…",
+        "metadata": { "sourceURL": "https://example.com" },
+        "escalation": { "…": "…" }
+      }
+    ]
+  },
+  "warning": "…"
+}
+```
+
+Scraped items are Firecrawl documents plus top-level `title`, `description`,
+`url` and `position`. Failed scrapes fall back to the unscraped item and add a
+warning; invalid result URLs are skipped with a warning; positions are
+renumbered `1..n` after filtering. Scraped search results share one escalation
+budget for the request.
+
+### Migrating from Firecrawl
+
+1. Start `sluice serve --port 8765` (optionally `--api-key`).
+2. Point the official SDK at it:
+   `Firecrawl(api_url="http://127.0.0.1:8765", api_key="unused")` — any non-empty
+   API key satisfies client-side validation; Sluice only checks auth if
+   `--api-key` is configured.
+3. Supported endpoints map 1:1: `scrape` → `/v2/scrape`, `crawl` →
+   `/v2/crawl` (+ `/{id}`, `/{id}/errors`, `/active`), `map` → `/v2/map`,
+   `search` → `/v2/search`, batch scrape → `/v2/batch/scrape`.
+4. Hosted-only features (proxies, stealth, actions, screenshots, JSON/LLM
+   formats, change-tracking, etc.) are accepted leniently and reported in
+   `warning`, so existing requests keep working; unsupported outputs are
+   omitted rather than failing.
+5. `POST /v2/crawl` and `POST /v2/batch/scrape` return HTTP `200` (not `202`);
+   poll the returned absolute `url`. Crawl cancellation on an already-finished
+   job returns `409`, while batch cancellation returns the terminal status with
+   HTTP `200`.
+6. `/v1/*` remains Sluice-native and unchanged (`202` crawl start, nested error
+   envelope, `data`/`results` shapes). Use `/v2/*` when you need Firecrawl
+   wire compatibility.
 
 ---
 

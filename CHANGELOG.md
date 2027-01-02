@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Firecrawl-compatible v2 REST mode** — `/v2/scrape`, `/v2/crawl`,
+  `/v2/map`, `/v2/search` and `/v2/batch/scrape` mirror Firecrawl's v2 request
+  and response shapes so the official SDK can point at `sluice serve`
+  (`Firecrawl(api_url="http://127.0.0.1:8765")`) without code changes. Includes
+  Firecrawl document/metadata aliases (`sourceURL`, `rawHtml`, `linksWithText`,
+  `cacheState`, Open Graph fields, `headings`, `jsonLd`), `formats` planning,
+  crawl status/active/errors/cancel and batch status/errors/cancel endpoints,
+  `sitemap`, domain filters, background jobs with `creditsUsed: 0`, Firecrawl
+  error envelopes, lenient acceptance of cloud-only options with `warning`s,
+  and shared auth when `--api-key` is configured. `/v1/*` routes and behavior
+  are unchanged. Documented with a migration guide in `docs/rest-api.md`.
 - **Adaptive escalation** — the stdlib fast path still runs first and returns
   complete HTML pages with zero renderer overhead. Unfinished pages are detected
   with ordered signals (`challenge`, `empty_app_root`, `noscript_wall`,
@@ -50,9 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **README and docs** — new banner, palette-matched badges, terminal and
   architecture graphics, project map, adaptive escalation guides and brand
   section.
-- **Test suite** — expanded from 244 to 285 offline tests, adding escalation,
-  configuration, CLI, REST and robots coverage against the local fixture site
-  (including a fake browser subprocess and a cloud-renderer stub).
+- **Test suite** — expanded from 244 to 292 offline tests, adding escalation,
+  Firecrawl-compatible `/v2` REST, configuration, CLI, REST and robots coverage
+  against the local fixture site (including a fake browser subprocess and a
+  cloud-renderer stub).
 
 ### Fixed
 

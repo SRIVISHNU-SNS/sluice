@@ -114,7 +114,7 @@ class SearchClient:
         query = (query or "").strip()
         if not query:
             raise SearchError("Search query is empty")
-        limit = max(1, min(int(limit), 50))
+        limit = max(1, min(int(limit), 100))
         chosen = (engine or (self.config.search_engine if self.config else "ddg") or "ddg").lower()
         if chosen == "ddg":
             raw = self._search_ddg(query, limit)
